@@ -324,6 +324,7 @@ class BridgeService : Service() {
             io.hammerhead.karooext.models.OnStreamState.StartStreaming(io.hammerhead.karooext.models.DataType.Type.HEART_RATE),
             onError = { resubscribe() }, onComplete = { resubscribe() },
         ) { ev ->
+            if (metricsKaroo !== ks) return@addConsumer   // late binder event after disconnect
             val st = ev.state
             if (st is io.hammerhead.karooext.models.StreamState.Streaming) {
                 val v = st.dataPoint.singleValue?.toInt()
@@ -519,7 +520,7 @@ class BridgeService : Service() {
         // cycle the emit half too or it keeps serving the previous source's services. Apps reconnect.
         val wasEmitting = emitting
         if (wasEmitting) stopEmit()
-        stopReceive()
+        stopReceive(keepMetrics = true)   // internal restart: the rider's session (W' / decoupling) continues
         // Emit half FIRST: the mirror must exist before the new source starts, or its opening profile and
         // seed reads (SimSource emits both synchronously in start()) land with mirror == null — leaving the
         // mirror with no services, which also means it never advertises.
@@ -536,7 +537,7 @@ class BridgeService : Service() {
         pendingErgBias.reset()
         ErgBias.seed(config.ergBiasW)   // start calibrated; there is no live command to measure against yet
         FileLog.event("receive start paired=${config.pairedAddress.ifEmpty { "any" }} sim=${config.simulate} ergBias=${config.ergBiasW}W")
-        metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000)
+        if (metrics == null) metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000)
         metricsConnect()
         handler.removeCallbacks(metricsTick); handler.postDelayed(metricsTick, 1000)
         val owner = Any()
@@ -602,7 +603,7 @@ class BridgeService : Service() {
         updateNotification(); listener?.invoke()
     }
 
-    private fun stopReceive() {
+    private fun stopReceive(keepMetrics: Boolean = false) {
         if (client == null && simSource == null) return
         FileLog.event("receive stop")
         receiveOwner.clear()   // waits for an admitted callback, then rejects every later one
@@ -617,7 +618,7 @@ class BridgeService : Service() {
         persistErgBias(Config(this)); ErgBias.forget()
         lastValues.clear()
         CorrectedFeed.clear()
-        metricsDisconnect()
+        if (!keepMetrics) metricsDisconnect()
         speedUnit = 0.01; speedUnitLocked = false; prevDistM = 0; prevElapsedS = 0
         zycleConnected = false; zycleSynced = false; sawIndoorBikeData = false; lastPowerMs = 0L; lastRawW = null; lastCorrectedW = null; lastSpeedKmh = null; lastCadence = null; lastResistance = null; lastSampleMs = 0L
         status = getString(R.string.status_stopped)
@@ -671,7 +672,7 @@ class BridgeService : Service() {
                 if (current && receiving) {
                     FileLog.event("FTMS origin disconnected mid-procedure — recycling trainer link")
                     ftmsReleaseGeneration = receiveGeneration + 1
-                    stopReceive()
+                    stopReceive(keepMetrics = true)   // internal restart: the rider's session (W' / decoupling) continues
                     maybeStartReceive()
                 }
             },
