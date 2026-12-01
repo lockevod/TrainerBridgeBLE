@@ -910,10 +910,26 @@ class MirrorServer(
             runCatching { server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value) }
         }
 
+        /** The app's target moving right after a press says which way it read it: the line that shows a
+         *  "primero sube" from a grep (`level APP ... MISMATCH`). Bestcycling answers a press in ~60 ms. */
+        private fun logPressReading(before: Int?, after: Int) {
+            val (dir, at) = zycleLevel.lastPress ?: return
+            if (before == null || after == before || at == checkedPressAt) return
+            val ms = SystemClock.elapsedRealtime() - at
+            if (ms > PRESS_READ_MS) return
+            checkedPressAt = at
+            FileLog.event("level APP target $before->$after W ${ms}ms after press ${if (dir > 0) "+" else "-"}" +
+                if (Integer.signum(after - before) == dir) " OK" else " MISMATCH")
+        }
+        private var checkedPressAt = 0L
+
         // ponytail: a target the trainer then refuses still counts; Bestcycling re-sends targets every ~20-40 s.
         private fun noteControl(address: String, write: ByteArray) {
             when (write[0].toInt() and 0xFF) {
-                0x05 -> PowerRewrite.targetPowerW(write)?.takeIf { it != PowerRewrite.STALL_DROP_W }?.let { lastAppTarget = address to it }
+                0x05 -> PowerRewrite.targetPowerW(write)?.takeIf { it != PowerRewrite.STALL_DROP_W }?.let {
+                    logPressReading(lastAppTarget?.second, it)
+                    lastAppTarget = address to it
+                }
                 0x00, 0x01, 0x04, 0x08, 0x11 -> lastAppTarget = null
             }
         }
@@ -1271,6 +1287,7 @@ class MirrorServer(
         const val RESULT_WAIT_STEP_MS = 10L     // a notification reports within a connection event or two
         const val RESULT_WAIT_TRIES = 30        // ...so 300 ms of waiting means a report was lost
         const val PRESS_WAIT_MS = 300L          // a press's button came 2-300 ms after its frame in 961 logged presses
+        const val PRESS_READ_MS = 800L          // the app rewrites its target ~60 ms after a press it acts on
         const val RESULT_REPORT_MS = 2_000L     // an app confirms an indication within a few connection events
         /**
          * Callbacks retired while their start was STILL UNRESOLVED — and only those. The callback IS the

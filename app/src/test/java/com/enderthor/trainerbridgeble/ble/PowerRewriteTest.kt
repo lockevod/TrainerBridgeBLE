@@ -143,35 +143,49 @@ class PowerRewriteTest {
         assertEquals(50, l.shown)
     }
 
-    /** 11-nov ride: after a pause Bestcycling reads a press against the relayed 0x2AD2 resistance, not the
-     *  machine's level. Showing raw+1 for a + (24 -> 28, raw 27, resistance 55) still read as -. */
-    @Test fun levelAttribution_aPressAfterAPauseIsShownPastTheResistance() {
-        val up = PowerRewrite.LevelAttribution()
-        up.onLevel(26, 0); up.onLevel(26, 1000)             // shown 40
-        up.onLevel(25, 1500); up.onButton(25, 1510)         // quick -: just the step, shown 39
-        assertEquals(39, up.shown)
-        up.resistance = 55
-        assertEquals("SERVO", up.onLevel(26, 5000))
-        assertEquals(true, up.onButton(26, 5010))
-        assertEquals(57, up.shown)                          // over the resistance, not raw+1
-        up.onLevel(27, 5600); up.onButton(27, 5610)
-        assertEquals(58, up.shown)                          // quick: just the step
-
-        // a - after a pause from above the resistance lands under it; a tie reads as - (12 -> 13 over 13 went down)
-        val tie = PowerRewrite.LevelAttribution()
-        tie.onLevel(12, 0); tie.onLevel(12, 1000)           // shown 40
-        tie.resistance = 13
-        tie.onLevel(11, 5000); tie.onButton(11, 5010)
-        assertEquals(11, tie.shown)
-        tie.resistance = 12
-        tie.onLevel(12, 9000); tie.onButton(12, 9010)       // 11 + 1 = 12 ties the resistance
-        assertEquals(14, tie.shown)
-
-        // - already under the resistance after a pause: plain step (40 -> 39 under 45)
+    /** 8-29 nov, 53 of 53 presses after a pause: Bestcycling reads up when shown >= raw+6, down when
+     *  shown <= raw+2, whatever the 0x2AD2 resistance (29-nov: res 89, raw 27, 44 -> 43 read as +). */
+    @Test fun levelAttribution_aPressAfterAPauseIsShownOnItsSideOfRaw() {
         val down = PowerRewrite.LevelAttribution()
-        down.onLevel(27, 0); down.onLevel(27, 1000); down.resistance = 45
-        down.onLevel(26, 9000); down.onButton(26, 9010)
-        assertEquals(39, down.shown)
+        down.onLevel(27, 0); down.onLevel(28, 1000)          // shown 40
+        down.resistance = 89                                 // ignored
+        down.onLevel(27, 9000); down.onButton(27, 9010)
+        assertEquals(26, down.shown)                         // raw - 1, not 39
+        down.onLevel(28, 9600); down.onButton(28, 9610)
+        assertEquals(27, down.shown)                         // quick +: just the step, not raw+8
+
+        val up = PowerRewrite.LevelAttribution()
+        up.onLevel(26, 0); up.onLevel(26, 1000)              // shown 40
+        up.onLevel(25, 1500); up.onButton(25, 1510)          // quick -: just the step, shown 39
+        up.onLevel(26, 2000); up.onButton(26, 2010)          // shown 40
+        up.onLevel(35, 6000)                                 // servo pulls raw up to 35: 40 is only raw+5
+        up.onLevel(36, 9000); up.onButton(36, 9010)
+        assertEquals(44, up.shown)                           // raw + 8, not 41
+
+        // already well on its side: plain step (+ to 61 over raw 27; - to 20 under raw 27)
+        val far = PowerRewrite.LevelAttribution()
+        far.onLevel(27, 0); far.onLevel(27, 1000)            // shown 40
+        far.onLevel(28, 9000); far.onButton(28, 9010)
+        assertEquals(41, far.shown)
+
+        // - already under raw after a pause: plain step (40 -> 39 under raw 49)
+        val under = PowerRewrite.LevelAttribution()
+        under.onLevel(10, 0); under.onLevel(10, 1000)        // shown 40
+        under.onLevel(50, 2000)                              // servo
+        under.onLevel(49, 9000); under.onButton(49, 9010)
+        assertEquals(39, under.shown)
+
+        // at the floor a - moves no frame (FLOOR): after a pause it lands on raw+2, leaving two more - to show
+        val floor = PowerRewrite.LevelAttribution()
+        floor.onLevel(0, 0); floor.onLevel(0, 1000)          // shown 40
+        assertEquals(true, floor.onButton(0, 9000))
+        assertEquals(2, floor.shown)                         // not 39, which reads as +
+        assertEquals(-1, floor.lastPress?.first)
+        floor.onButton(0, 9300); floor.onButton(0, 9600)
+        assertEquals(0, floor.shown)
+        floor.onButton(0, 9900)                              // nothing under 0: lost, and not a press the app saw
+        assertEquals(0, floor.shown)
+        assertEquals(9600L, floor.lastPress?.second)
     }
 
     @Test fun indoorBikeResistance_readsTheField() {
@@ -393,7 +407,8 @@ class PowerRewriteTest {
         }
         assertEquals(0, l.shown)
         l.onLevel(20, t); assertEquals(true, l.onButton(20, t + 10))
-        assertEquals(1, l.shown)
+        // the presses lost at 0 never reached the app, so this + comes after a pause: raw+8, since 1 reads as -
+        assertEquals(28, l.shown)
     }
 
     /** A high first level is adopted as is: the anchor only lifts a low one off the floor. */
