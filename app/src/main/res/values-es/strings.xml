@@ -9,6 +9,7 @@
     <string name="monitor_master">App activa</string>
     <string name="monitor_emit_start">Emitir</string>
     <string name="monitor_emit_stop">Dejar de emitir</string>
+    <string name="monitor_hold_to_act">Mantén pulsado mientras emites</string>
     <string name="monitor_off">Apagada</string>
     <string name="monitor_banner_stopped">Detenido</string>
     <string name="monitor_banner_searching">Buscando trainer…</string>
@@ -18,6 +19,8 @@
     <string name="monitor_tile_corrected">Corregida (W)</string>
     <string name="monitor_tile_speed">Velocidad (km/h)</string>
     <string name="monitor_tile_cadence">Cadencia</string>
+    <string name="monitor_tile_wbal">W\' restante</string>
+    <string name="monitor_tile_decoupling">Decoupling</string>
     <string name="monitor_tile_resistance">Resistencia</string>
     <string name="monitor_tile_control">App → trainer</string>
     <string name="monitor_resistance_down">▼</string>
@@ -31,6 +34,8 @@
     <string name="config_scale_label">Ajuste de escala (%, entero)</string>
     <string name="config_offset_label">Offset (W, entero)</string>
     <string name="config_floor_label">Suelo ERG (W, 0 = off): por debajo de este target, no bajar más el comando</string>
+    <string name="config_wprime_label">W\' (kJ, 5–50) · capacidad anaeróbica; la CP es tu FTP del Karoo</string>
+    <string name="config_stall_label" formatted="false">Alivio anti-atasco (% del target, 0 = el de la app, 10 W; 100 = quitarlo): cuando la app baja a 10 W porque te atascas, mantener este % del target</string>
     <string name="config_save_correction">Guardar corrección</string>
     <string name="config_saved">Guardado</string>
     <string name="config_bike">Bicicleta (BLE)</string>
@@ -96,4 +101,5 @@
     <string name="control_sim">Simulación (pendiente)</string>
     <string name="control_spindown">Calibración</string>
     <string name="config_name_device_default">(nombre del dispositivo)</string>
+    <string name="monitor_mark_logged">Marca guardada en el log</string>
 </resources>

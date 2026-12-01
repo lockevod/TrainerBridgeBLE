@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.LinearLayout
@@ -28,6 +29,8 @@ class MonitorActivity : Activity() {
     private lateinit var correctedTile: TextView
     private lateinit var speedTile: TextView
     private lateinit var cadenceTile: TextView
+    private lateinit var wBalTile: TextView
+    private lateinit var decouplingTile: TextView
     private lateinit var resistTile: TextView
     private lateinit var masterSwitch: android.widget.Switch
     private lateinit var startBtn: Button
@@ -54,7 +57,8 @@ class MonitorActivity : Activity() {
         masterSwitch = switchRow(getString(R.string.monitor_master), config.masterEnabled).apply {
             setOnCheckedChangeListener { _, isChecked -> config.masterEnabled = isChecked; BridgeService.setMaster(this@MonitorActivity, isChecked); render() }
         }
-        startBtn = accentButton(getString(R.string.monitor_emit_start)) { onStartStop() }.apply {
+        startBtn = accentButton(getString(R.string.monitor_emit_start)) {}.apply {
+            guarded { onStartStop() }
             (layoutParams as LinearLayout.LayoutParams).setMargins(0, dp(10), 0, dp(10))   // gap above and before the status card
         }
         body.addView(startBtn)
@@ -68,6 +72,10 @@ class MonitorActivity : Activity() {
             setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT); lp.setMargins(0, 0, 0, dp(8)); layoutParams = lp
         }
+        banner.setOnLongClickListener {   // "something odd just happened": a grep-able marker at this second
+            FileLog.event("=== USER MARK (Monitor banner)")
+            android.widget.Toast.makeText(this, getString(R.string.monitor_mark_logged), android.widget.Toast.LENGTH_SHORT).show(); true
+        }
         mon.addView(banner)
         alertLine = bodyText("", 13f, Palette.DANGER).apply { visibility = TextView.GONE }; mon.addView(alertLine)
         statusLine = bodyText(getString(R.string.status_stopped), 14f); mon.addView(statusLine)
@@ -77,6 +85,9 @@ class MonitorActivity : Activity() {
         val row2 = tileRow(); mon.addView(row2)
         speedTile = tile(row2, getString(R.string.monitor_tile_speed), Palette.TEXT)
         cadenceTile = tile(row2, getString(R.string.monitor_tile_cadence), Palette.TEXT)
+        val rowMetrics = tileRow(); mon.addView(rowMetrics)
+        wBalTile = tile(rowMetrics, getString(R.string.monitor_tile_wbal), Palette.TEXT)
+        decouplingTile = tile(rowMetrics, getString(R.string.monitor_tile_decoupling), Palette.TEXT)
         val row3 = tileRow(); mon.addView(row3)
         resistTile = tile(row3, "", Palette.OK)   // label lives in the caption above the ▼▲ arrows
         controlTile = tile(row3, getString(R.string.monitor_tile_control), Palette.MUTED).apply {   // fills the box right of resistance
@@ -87,8 +98,8 @@ class MonitorActivity : Activity() {
             gravity = android.view.Gravity.CENTER; setPadding(0, dp(12), 0, 0)   // caption above the ▼▲ arrows
         })
         val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        downBtn = tileButton(getString(R.string.monitor_resistance_down)) { service?.buttonDown() }
-        upBtn = tileButton(getString(R.string.monitor_resistance_up)) { service?.buttonUp() }
+        downBtn = tileButton(getString(R.string.monitor_resistance_down)) {}.apply { guarded { service?.buttonDown() } }
+        upBtn = tileButton(getString(R.string.monitor_resistance_up)) {}.apply { guarded { service?.buttonUp() } }
         btnRow.addView(downBtn); btnRow.addView(upBtn); mon.addView(btnRow)
         body.addView(mon)
 
@@ -176,6 +187,9 @@ class MonitorActivity : Activity() {
         correctedTile.text = if (showPower) s?.lastCorrectedW?.toString() ?: "—" else "—"
         speedTile.text = if (show) s?.lastSpeedKmh?.let { String.format("%.1f", it) } ?: "—" else "—"
         cadenceTile.text = if (show) s?.lastCadence?.toString() ?: "—" else "—"
+        // `show` (master on + fresh trainer data) is the same gate the speed/cadence tiles use, defined above
+        wBalTile.text = if (show) s?.wBalPercent?.let { "$it %" } ?: "—" else "—"
+        decouplingTile.text = if (show) s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—" else "—"
         resistTile.text = if (master) s?.resistance?.toString() ?: "—" else "—"
         controlTile.text = if (master) s?.lastControl ?: "—" else "—"
         val nudgeable = master && s?.receiving == true
@@ -187,6 +201,19 @@ class MonitorActivity : Activity() {
         this.text = text; setTextColor(Palette.ACCENT); background = rounded(Palette.PAGE_BG); textSize = 18f; setPadding(dp(10), dp(8), dp(10), dp(8))
         val lp = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f); lp.setMargins(dp(3), dp(8), dp(3), 0); layoutParams = lp
         setOnClickListener { onClick() }
+    }
+
+    private var holdToast: android.widget.Toast? = null
+
+    /** While emitting, a plain tap only shows a hint and the action needs a long press: on 12-nov sweat on
+     *  the screen toggled emit 12 times in 90 s and the app lost its subscriptions until it dropped. */
+    private fun View.guarded(action: () -> Unit) {
+        setOnClickListener {
+            if (service?.emitting != true) return@setOnClickListener action()
+            holdToast?.cancel()
+            holdToast = android.widget.Toast.makeText(this@MonitorActivity, R.string.monitor_hold_to_act, android.widget.Toast.LENGTH_SHORT).also { it.show() }
+        }
+        setOnLongClickListener { if (service?.emitting == true) { action(); true } else false }
     }
 
     private companion object { const val STALE_MS = 3000L }

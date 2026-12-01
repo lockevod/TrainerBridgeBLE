@@ -9,6 +9,7 @@
     <string name="monitor_master">App active</string>
     <string name="monitor_emit_start">Broadcast</string>
     <string name="monitor_emit_stop">Stop broadcast</string>
+    <string name="monitor_hold_to_act">Long-press while broadcasting</string>
     <string name="monitor_off">Off</string>
     <string name="monitor_banner_stopped">Stopped</string>
     <string name="monitor_banner_searching">Searching trainer…</string>
@@ -18,6 +19,8 @@
     <string name="monitor_tile_corrected">Corrected (W)</string>
     <string name="monitor_tile_speed">Speed (km/h)</string>
     <string name="monitor_tile_cadence">Cadence</string>
+    <string name="monitor_tile_wbal">W\' left</string>
+    <string name="monitor_tile_decoupling">Decoupling</string>
     <string name="monitor_tile_resistance">Resistance</string>
     <string name="monitor_tile_control">App → trainer</string>
     <string name="monitor_resistance_down">▼</string>
@@ -31,6 +34,8 @@
     <string name="config_scale_label">Scale adjustment (%, integer)</string>
     <string name="config_offset_label">Offset (W, integer)</string>
     <string name="config_floor_label">ERG floor (W, 0 = off): below this target, don\'t drop the command lower</string>
+    <string name="config_wprime_label">W\' (kJ, 5–50) · anaerobic capacity; CP is your Karoo FTP</string>
+    <string name="config_stall_label" formatted="false">Anti-stall relief (% of the target, 0 = app default 10 W, 100 = off): when the app drops to 10 W because you bog down, hold this share of the target instead</string>
     <string name="config_save_correction">Save correction</string>
     <string name="config_saved">Saved</string>
     <string name="config_bike">Bike (BLE)</string>
@@ -96,4 +101,5 @@
     <string name="control_sim">Simulation (slope)</string>
     <string name="control_spindown">Calibration</string>
     <string name="config_name_device_default">(this device\'s name)</string>
+    <string name="monitor_mark_logged">Mark saved in the log</string>
 </resources>

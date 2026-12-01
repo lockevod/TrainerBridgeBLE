@@ -24,6 +24,16 @@ class Config(context: Context) {
         get() = p.getInt(KEY_INVERT_FLOOR, 50)
         set(v) = p.edit().putInt(KEY_INVERT_FLOOR, v).apply()
 
+    /** W' (anaerobic capacity, kJ) for the Monitor's W' balance. CP is the Karoo profile's FTP. */
+    var wPrimeKj: Int
+        get() = p.getInt(KEY_W_PRIME_KJ, 20).coerceIn(W_PRIME_MIN_KJ, W_PRIME_MAX_KJ)
+        set(v) = p.edit().putInt(KEY_W_PRIME_KJ, v.coerceIn(W_PRIME_MIN_KJ, W_PRIME_MAX_KJ)).apply()
+    /** When the app drops to its 10 W anti-stall target, hold this % of the last target instead.
+     *  0 = leave the app's 10 W, 100 = no relief. */
+    var stallReliefPercent: Int
+        get() = p.getInt(KEY_STALL_RELIEF, 0).coerceIn(0, 100)
+        set(v) = p.edit().putInt(KEY_STALL_RELIEF, v.coerceIn(0, 100)).apply()
+
     /** Raw watts the trainer settles above its ERG command, LEARNED at ride time (not a setting anyone is
      *  expected to know) and kept so the next ride starts calibrated. See
      *  [com.enderthor.trainerbridgeble.correction.ErgBias]. Clamped on the way OUT too: this value goes
@@ -119,11 +129,15 @@ class Config(context: Context) {
         return PowerCorrection(if (mult > 0.0) mult else 1.0, offsetW.toDouble(), invertFloorW, ergBiasW)
     }
 
-    private companion object {
+    companion object {
         const val KEY_SCALE = "scaleAdjustPct"
         const val KEY_OFFSET = "offsetW"
         const val KEY_INVERT_FLOOR = "invertFloorW"
+        const val KEY_W_PRIME_KJ = "wPrimeKj"
+        const val W_PRIME_MIN_KJ = 5
+        const val W_PRIME_MAX_KJ = 50
         const val KEY_ERG_BIAS = "ergBiasW"
+        const val KEY_STALL_RELIEF = "stallReliefPercent"
         // ONE clamp: a legacy 28 W preference must not keep cutting commands past what the learner may hold
         const val ERG_BIAS_LIMIT_W = com.enderthor.trainerbridgeble.correction.ErgBias.MAX_BIAS_W
         const val KEY_ADDR = "pairedAddress"
