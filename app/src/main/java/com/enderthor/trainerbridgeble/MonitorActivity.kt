@@ -28,6 +28,8 @@ class MonitorActivity : Activity() {
     private lateinit var correctedTile: TextView
     private lateinit var speedTile: TextView
     private lateinit var cadenceTile: TextView
+    private lateinit var wBalTile: TextView
+    private lateinit var decouplingTile: TextView
     private lateinit var resistTile: TextView
     private lateinit var masterSwitch: android.widget.Switch
     private lateinit var startBtn: Button
@@ -77,6 +79,9 @@ class MonitorActivity : Activity() {
         val row2 = tileRow(); mon.addView(row2)
         speedTile = tile(row2, getString(R.string.monitor_tile_speed), Palette.TEXT)
         cadenceTile = tile(row2, getString(R.string.monitor_tile_cadence), Palette.TEXT)
+        val rowMetrics = tileRow(); mon.addView(rowMetrics)
+        wBalTile = tile(rowMetrics, getString(R.string.monitor_tile_wbal), Palette.TEXT)
+        decouplingTile = tile(rowMetrics, getString(R.string.monitor_tile_decoupling), Palette.TEXT)
         val row3 = tileRow(); mon.addView(row3)
         resistTile = tile(row3, "", Palette.OK)   // label lives in the caption above the ▼▲ arrows
         controlTile = tile(row3, getString(R.string.monitor_tile_control), Palette.MUTED).apply {   // fills the box right of resistance
@@ -176,6 +181,9 @@ class MonitorActivity : Activity() {
         correctedTile.text = if (showPower) s?.lastCorrectedW?.toString() ?: "—" else "—"
         speedTile.text = if (show) s?.lastSpeedKmh?.let { String.format("%.1f", it) } ?: "—" else "—"
         cadenceTile.text = if (show) s?.lastCadence?.toString() ?: "—" else "—"
+        // `show` (master on + fresh trainer data) is the same gate the speed/cadence tiles use, defined above
+        wBalTile.text = if (show) s?.wBalPercent?.let { "$it %" } ?: "—" else "—"
+        decouplingTile.text = if (show) s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—" else "—"
         resistTile.text = if (master) s?.resistance?.toString() ?: "—" else "—"
         controlTile.text = if (master) s?.lastControl ?: "—" else "—"
         val nudgeable = master && s?.receiving == true

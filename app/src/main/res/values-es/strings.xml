@@ -18,6 +18,8 @@
     <string name="monitor_tile_corrected">Corregida (W)</string>
     <string name="monitor_tile_speed">Velocidad (km/h)</string>
     <string name="monitor_tile_cadence">Cadencia</string>
+    <string name="monitor_tile_wbal">W\' restante</string>
+    <string name="monitor_tile_decoupling">Decoupling</string>
     <string name="monitor_tile_resistance">Resistencia</string>
     <string name="monitor_tile_control">App → trainer</string>
     <string name="monitor_resistance_down">▼</string>
