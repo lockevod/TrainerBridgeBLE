@@ -288,7 +288,7 @@ class BridgeService : Service() {
     /** Own Karoo connection for HR + FTP, alive only while receiving (the keep-awake one is optional). */
     private var metricsKaroo: io.hammerhead.karooext.KarooSystemService? = null
     @Volatile private var hrBpm: Int? = null
-    @Volatile private var hrAtMs = 0L        // elapsedRealtime of the last Streaming HR: the Karoo repeats a lost one
+    @Volatile private var hrAtMs = 0L        // elapsedRealtime of the last Streaming HR: a dropped strap stops delivering, and the last value must not live on
     @Volatile private var karooFtp: Int? = null
 
     private val metricsTick = object : Runnable {
@@ -311,7 +311,7 @@ class BridgeService : Service() {
         metricsKaroo = ks
         runCatching {
             ks.addConsumer<io.hammerhead.karooext.models.UserProfile>(onError = {}, onComplete = {}) { p ->
-                if (p.ftp > 0) karooFtp = p.ftp
+                if (metricsKaroo === ks && p.ftp > 0) karooFtp = p.ftp
             }
             addHrConsumer(ks)
             ks.connect { ok -> FileLog.event("metrics: Karoo system connected=$ok") }
@@ -335,7 +335,8 @@ class BridgeService : Service() {
 
     private fun metricsDisconnect() {
         handler.removeCallbacks(metricsTick)
-        metricsKaroo?.let { runCatching { it.disconnect() } }   // disconnect() drops every consumer with it
+        // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
+        metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
         metrics = null; hrBpm = null; karooFtp = null
         wBalPercent = null; decouplingPercent = null
