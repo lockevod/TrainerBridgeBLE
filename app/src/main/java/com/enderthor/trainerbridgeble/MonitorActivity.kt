@@ -72,6 +72,10 @@ class MonitorActivity : Activity() {
             setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
             val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, WRAP_CONTENT); lp.setMargins(0, 0, 0, dp(8)); layoutParams = lp
         }
+        banner.setOnLongClickListener {   // "something odd just happened": a grep-able marker at this second
+            FileLog.event("=== USER MARK (Monitor banner)")
+            android.widget.Toast.makeText(this, getString(R.string.monitor_mark_logged), android.widget.Toast.LENGTH_SHORT).show(); true
+        }
         mon.addView(banner)
         alertLine = bodyText("", 13f, Palette.DANGER).apply { visibility = TextView.GONE }; mon.addView(alertLine)
         statusLine = bodyText(getString(R.string.status_stopped), 14f); mon.addView(statusLine)

@@ -422,8 +422,8 @@ class BridgeService : Service() {
                 if (Config(this).keepAwake != keepAwakeApplied) applyKeepAwake()
             }
                                  else if (!Config(this).masterEnabled) stopSelf()   // don't kill a service the master wants alive
-            ACTION_EMIT_START -> { if (foreground) startEmit() }   // never emit from a non-foreground (master-off) service
-            ACTION_EMIT_STOP -> { Config(this).emitEnabled = false; stopEmit() }
+            ACTION_EMIT_START -> { FileLog.event("emit start requested (Monitor button)"); if (foreground) startEmit() }   // never emit from a non-foreground (master-off) service
+            ACTION_EMIT_STOP -> { FileLog.event("emit stop requested (Monitor button)"); Config(this).emitEnabled = false; stopEmit() }
             else -> {
                 // Null intent = a START_STICKY restart after a process kill. Re-derive from persisted config:
                 // if the master is on, come back up (foreground + receive); otherwise there's nothing to do.
@@ -950,6 +950,7 @@ class BridgeService : Service() {
                 "powerFresh=$powerFresh raw=$lastRawW corr=$lastCorrectedW cad=$lastCadence res=$resistance " +
                 "erg=${ErgBias.commanded} bias=${ErgBias.watts}W " +
                 "wbal=${wBalPercent} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
+                "links=${mirror?.linkDebug ?: "-"} rssi=${(client as? com.enderthor.trainerbridgeble.ble.ZycleClient)?.rssiDebug ?: "-"} " +
                 "level=${mirror?.levelDebug ?: "-"} ant=${if (antEnabled) antOk else null} stale=${staleCallbacks.get()}")
             handler.postDelayed(this, SNAPSHOT_MS)
         }

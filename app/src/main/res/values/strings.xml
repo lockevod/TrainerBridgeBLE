@@ -101,4 +101,5 @@
     <string name="control_sim">Simulation (slope)</string>
     <string name="control_spindown">Calibration</string>
     <string name="config_name_device_default">(this device\'s name)</string>
+    <string name="monitor_mark_logged">Mark saved in the log</string>
 </resources>
