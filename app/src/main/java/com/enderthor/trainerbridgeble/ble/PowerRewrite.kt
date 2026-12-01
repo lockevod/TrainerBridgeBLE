@@ -35,6 +35,20 @@ object PowerRewrite {
         return value
     }
 
+    /** Indoor Bike Data's Resistance Level (sint16), or null if absent. Same field walk as [correctIndoorBikeData]. */
+    fun indoorBikeResistance(value: ByteArray): Int? {
+        if (value.size < 2) return null
+        val flags = le16(value, 0)
+        if (flags and (1 shl 5) == 0) return null
+        var off = 2
+        if (flags and (1 shl 0) == 0) off += 2
+        if (flags and (1 shl 1) != 0) off += 2
+        if (flags and (1 shl 2) != 0) off += 2
+        if (flags and (1 shl 3) != 0) off += 2
+        if (flags and (1 shl 4) != 0) off += 3
+        return if (off + 2 > value.size) null else le16signed(value, off)
+    }
+
     /** FTMS Machine Status (0x2ADA) op 0x08 "Target Power Changed" echoes the watts the trainer was
      *  commanded — which we inverse-corrected. Correct it forward so the app reads back the wattage it will
      *  actually SEE. Below the ERG floor that is not the target it asked for: the floor lifts the command,
@@ -129,6 +143,10 @@ object PowerRewrite {
         private var lastHeld: Pair<Int, Long>? = null
         private var heldAt = 0   // the level the held presses would step back from
         private var heldSign = 0
+        private var shownAt = 0L   // when the app last saw the level change: it reads a press differently after a pause
+        /** The last 0x2AD2 Resistance Level relayed to the app. Logged only: the app does NOT read presses
+         *  against it (29-nov), but keep measuring in case a Bestcycling update starts to. */
+        @Volatile var resistance: Int? = null
 
         /** A telemetry frame: RIDER/SERVO for a step (SERVO may still be claimed by [onButton]), null if none. */
         @Synchronized fun onLevel(raw: Int, nowMs: Long): String? {
@@ -137,7 +155,7 @@ object PowerRewrite {
             // Anchored off the floor, not at the idle 0 the ride starts from: the app reads the level relatively,
             // and from 0 the rider's first presses - could not show at all.
             val s = shown ?: return null.also {
-                shown = maxOf(raw, ANCHOR_LEVEL); log("level ANCHOR raw=$raw shown=$shown")
+                shown = maxOf(raw, ANCHOR_LEVEL); shownAt = nowMs; log("level ANCHOR raw=$raw shown=$shown")
             }
             if (last == null) return null
             early.removeAll { e ->
@@ -165,7 +183,7 @@ object PowerRewrite {
                 if (!within(e.first, last, raw) || (e in held && heldCount == 0)) continue
                 it.remove(); held.remove(e); credited++
             }
-            shown = clampLevel(s + step * credited)
+            if (credited > 0) shown = press(s, step * credited, raw, nowMs)
             unclaimed = raw - last - step * credited; unclaimedAt = nowMs; stepFrom = last
             return if (credited > 0) "RIDER" else "SERVO"
         }
@@ -184,14 +202,14 @@ object PowerRewrite {
                     return false
                 }
                 val before = shown
-                shown = clampLevel(s + step); unclaimed -= step
+                shown = press(s, step, raw, nowMs); unclaimed -= step
                 log("level btn=$level CLAIMED step=$stepFrom->$raw shown=$before->$shown unclaimed=$unclaimed")
                 // A press further along the step than a held one: the step ran through it, a burst.
                 for (h in held.filter { heldSign == step && it.first != level && within(it.first, stepFrom, level) }) {
                     if (Integer.signum(unclaimed) != step) break
                     held.remove(h); early.remove(h)
                     val b = shown ?: break
-                    shown = clampLevel(b + step); unclaimed -= step
+                    shown = press(b, step, raw, nowMs); unclaimed -= step
                     log("level btn=${h.first} CLAIMED (held, burst) shown=$b->$shown unclaimed=$unclaimed")
                 }
                 return true
@@ -200,7 +218,7 @@ object PowerRewrite {
             // presses, every one lost — "pressing - did nothing" at low targets). Only a - can name 0 from 0.
             // ponytail: the same dead end exists at the machine's top level; unknown (seen 49 and 90), add if hit.
             if (s != null && level == 0 && raw == 0) {
-                shown = clampLevel(s - 1)
+                shown = press(s, -1, 0, nowMs)
                 log("level btn=0 FLOOR shown=$s->$shown")
                 return true
             }
@@ -209,6 +227,38 @@ object PowerRewrite {
             log("level btn=$level EARLY raw=$raw")
             return false
         }
+
+        /**
+         * The level a press moves the app's [s] to. Bestcycling reads a level change two ways: < 2 s after the
+         * previous change it follows the step (8-nov: all 29 that tell the rules apart, up to 1.91 s); after that,
+         * by where the shown level sits against the machine's own (raw): 8-29 nov, 53 of 53 such presses read +
+         * at shown >= raw+6 and - at shown <= raw+2, whatever the step. Since shown runs 11-33 over raw, almost
+         * every - after a pause read as + ("al bajar, primero sube"). Neither earlier rule held: raw+1 (9-nov) is
+         * in the - band, and the 0x2AD2 resistance (11-nov) ran 60 over raw on 29-nov (44 -> 43 under res 89: +).
+         * So after a pause a press on the wrong side is shown at raw-1 (-) or raw+[PAUSE_UP] (+): one notch in
+         * the app however far it jumps (46 multi-level jumps after a pause, 8-nov, all one notch).
+         * ponytail: 2.0-2.2 s is left alone (a jump read as a step would be many notches); +3..+5 never observed.
+         * shortcut: a - after a pause lands no lower than [PAUSE_FLOOR], so near raw 0 two more - presses show and the
+         * rest are lost at 0 (as are + past raw 247 at 255); no FLOOR line in any ride log 8-29 nov.
+         */
+        private fun press(s: Int, delta: Int, raw: Int, nowMs: Long): Int {
+            val step = Integer.signum(delta)
+            val gap = nowMs - shownAt
+            val next = s + delta
+            // Near the floor raw-1 would leave nothing under it for the next -: raw+2 still reads - (6 of 6).
+            val target = if (step > 0) raw + PAUSE_UP else maxOf(raw - PAUSE_DOWN, PAUSE_FLOOR)
+            val shownNow = if (gap < PAUSE_MS || (next - target) * step >= 0) clampLevel(next) else clampLevel(target)
+            if (shownNow == s) return s.also { log("level PRESS ${if (step > 0) "+" else "-"} LOST at the clamp shown=$s raw=$raw") }
+            shownAt = nowMs
+            lastPress = step to nowMs
+            // One line per press, so a ride log answers "which way did the app read it" with a grep (APP lines).
+            log("level PRESS ${if (step > 0) "+" else "-"} gap=${gap}ms shown=$s->$shownNow raw=$raw res=$resistance" +
+                if (shownNow != clampLevel(next)) " PAUSE (moved to its side of raw)" else "")
+            return shownNow
+        }
+
+        /** The last press shown to the app: (direction, elapsedRealtime ms), to check how the app read it. */
+        @Volatile var lastPress: Pair<Int, Long>? = null; private set
 
         /** The trainer link dropped: whatever it moved through meanwhile is nobody's press. */
         @Synchronized fun rebase(raw: Int) { lastRaw = raw; unclaimed = 0; early.clear(); held.clear(); lastHeld = null }
@@ -242,6 +292,10 @@ object PowerRewrite {
     // ponytail: a ride past ~100 min of that pace reaches 255 and its further + presses stop showing; re-anchor
     // on each app (re)connect if rides get that long.
     private const val ANCHOR_LEVEL = 40
+    private const val PAUSE_UP = 8     // + read at >= raw+6 (53/53, 8-29 nov): 2 of margin
+    private const val PAUSE_DOWN = 1   // - read at <= raw+2: 3 of margin
+    private const val PAUSE_FLOOR = 2  // ...but never under this: raw+1 and raw+2 read - too (8-29 nov)
+    private const val PAUSE_MS = 2_200L   // Bestcycling's switch is ~2 s (1.91 s step, 2.11 s sign); margin for jitter
     private const val MAX_EARLY_PRESSES = 8   // a burst is a handful; the window expires the rest anyway
 
     /** FTMS Control Point Set Target Power (0x05, uint16 W LE) → inverse-correct the watts. Other ops pass. */
@@ -250,6 +304,23 @@ object PowerRewrite {
         val watts = le16signed(write, 1)   // FTMS: the Set Target Power parameter is sint16
         return write.copyOf().also { putLe16(it, 1, c.invert(watts)) }
     }
+
+    /** The watts of an FTMS Set Target Power write, null for any other op. */
+    fun targetPowerW(write: ByteArray): Int? =
+        if (write.size < 3 || (write[0].toInt() and 0xFF) != 0x05) null else le16signed(write, 1)
+
+    /**
+     * Bestcycling's anti-stall: when the rider bogs down at a hard ERG target it writes 10 W, then re-sends
+     * the real target ~6 s later (22-oct: 15 times, at 47-52 rpm under 257-296 W). 10 W is a free spin; hold
+     * [percent] of [lastTargetW] instead. 0 = pass the app's 10 W, 100 = no relief at all. Never below 10 W.
+     */
+    fun softenStallDrop(write: ByteArray, lastTargetW: Int?, percent: Int): ByteArray {
+        if (percent <= 0 || lastTargetW == null || lastTargetW <= STALL_DROP_W || targetPowerW(write) != STALL_DROP_W) return write
+        val held = maxOf(STALL_DROP_W, lastTargetW * percent.coerceAtMost(100) / 100)
+        return write.copyOf().also { putLe16(it, 1, held) }
+    }
+
+    const val STALL_DROP_W = 10
 
     private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
     private fun le16signed(b: ByteArray, i: Int) = le16(b, i).toShort().toInt()

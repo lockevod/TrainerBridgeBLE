@@ -23,6 +23,7 @@ class ConfigActivity : Activity() {
     private lateinit var offsetField: EditText
     private lateinit var floorField: EditText
     private lateinit var wPrimeField: EditText
+    private lateinit var stallField: EditText
     private lateinit var nameField: EditText
     private lateinit var pairedLine: TextView
     private lateinit var scanBtn: TextView
@@ -61,6 +62,8 @@ class ConfigActivity : Activity() {
         floorField = intField(config.invertFloorW.toString()); corr.addView(floorField)
         corr.addView(bodyText(getString(R.string.config_wprime_label), 13f))
         wPrimeField = intField(config.wPrimeKj.toString()); corr.addView(wPrimeField)
+        corr.addView(bodyText(getString(R.string.config_stall_label), 13f))
+        stallField = intField(config.stallReliefPercent.toString()); corr.addView(stallField)
         corr.addView(accentButton(getString(R.string.config_save_correction)) { save(); toast(getString(R.string.config_saved)) })
         body.addView(corr)
 
@@ -123,6 +126,7 @@ class ConfigActivity : Activity() {
         intField(offsetField, getString(R.string.config_offset_label), { true }) { config.offsetW = it }
         intField(floorField, getString(R.string.config_floor_label), { it >= 0 }) { config.invertFloorW = it }
         intField(wPrimeField, getString(R.string.config_wprime_label), { it in Config.W_PRIME_MIN_KJ..Config.W_PRIME_MAX_KJ }) { config.wPrimeKj = it }
+        intField(stallField, getString(R.string.config_stall_label), { it in 0..100 }) { config.stallReliefPercent = it }
         config.advertisedName = nameField.text.toString().trim()   // blank = keep the device's own name
         config.keepAwake = keepAwakeCheck.isChecked
         config.keepScreenOn = keepScreenCheck.isChecked
