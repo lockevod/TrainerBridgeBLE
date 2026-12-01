@@ -417,6 +417,10 @@ class MirrorServer(
         procedureDeadline = null
         stopAdvertising()
         handler.removeCallbacksAndMessages(null)   // pending adv starts / service retries must not outlive us
+        // Drop every app link first: close() alone leaves the ACL up, the next mirror reports the app as
+        // "connected", and the app never sees a disconnect — so it never re-subscribes (1-dec, Bestcycling).
+        clients.values.forEach { d -> runCatching { server?.cancelConnection(d) } }
+        if (clients.isNotEmpty()) FileLog.event("mirror stop: dropped ${clients.size} app link(s)")
         runCatching { server?.close() }
         server = null
         restoreName()
