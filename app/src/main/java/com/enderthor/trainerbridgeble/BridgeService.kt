@@ -281,6 +281,65 @@ class BridgeService : Service() {
         rideActive = false
     }
 
+    // --- Session metrics: W' balance and Pw:HR decoupling (see SessionMetrics) ---------------------------
+    @Volatile var wBalPercent: Int? = null; private set
+    @Volatile var decouplingPercent: Double? = null; private set
+    private var metrics: com.enderthor.trainerbridgeble.metrics.SessionMetrics? = null
+    /** Own Karoo connection for HR + FTP, alive only while receiving (the keep-awake one is optional). */
+    private var metricsKaroo: io.hammerhead.karooext.KarooSystemService? = null
+    @Volatile private var hrBpm: Int? = null
+    @Volatile private var hrAtMs = 0L        // elapsedRealtime of the last Streaming HR: the Karoo repeats a lost one
+    @Volatile private var karooFtp: Int? = null
+
+    private val metricsTick = object : Runnable {
+        override fun run() {
+            val m = metrics ?: return
+            karooFtp?.let { m.setCp(it) }
+            val hr = hrBpm?.takeIf { android.os.SystemClock.elapsedRealtime() - hrAtMs <= HR_STALE_MS }
+            m.onSecond(freshPowerOrNull(), hr)
+            wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    /** Consumers are added ONCE, before connect(): KarooSystemService re-registers them itself on every
+     *  reconnect, so adding them in the connect callback would double every delivery. A stream terminal
+     *  removes the consumer, so HR re-subscribes after [HR_RESUBSCRIBE_MS]. */
+    private fun metricsConnect() {
+        if (metricsKaroo != null) return
+        val ks = io.hammerhead.karooext.KarooSystemService(this)
+        metricsKaroo = ks
+        runCatching {
+            ks.addConsumer<io.hammerhead.karooext.models.UserProfile>(onError = {}, onComplete = {}) { p ->
+                if (p.ftp > 0) karooFtp = p.ftp
+            }
+            addHrConsumer(ks)
+            ks.connect { ok -> FileLog.event("metrics: Karoo system connected=$ok") }
+        }.onFailure { FileLog.event("metrics: connect FAILED — ${it.message}"); metricsKaroo = null }
+    }
+
+    private fun addHrConsumer(ks: io.hammerhead.karooext.KarooSystemService) {
+        val resubscribe = { hrBpm = null; handler.postDelayed({ if (metricsKaroo === ks) addHrConsumer(ks) }, HR_RESUBSCRIBE_MS) }
+        ks.addConsumer<io.hammerhead.karooext.models.OnStreamState>(
+            io.hammerhead.karooext.models.OnStreamState.StartStreaming(io.hammerhead.karooext.models.DataType.Type.HEART_RATE),
+            onError = { resubscribe() }, onComplete = { resubscribe() },
+        ) { ev ->
+            val st = ev.state
+            if (st is io.hammerhead.karooext.models.StreamState.Streaming) {
+                val v = st.dataPoint.singleValue?.toInt()
+                if (v != null && v > 0) { hrBpm = v; hrAtMs = android.os.SystemClock.elapsedRealtime() } else hrBpm = null
+            } else hrBpm = null   // Searching / Idle / NotAvailable: the watch is gone, never reuse its last value
+        }
+    }
+
+    private fun metricsDisconnect() {
+        handler.removeCallbacks(metricsTick)
+        metricsKaroo?.let { runCatching { it.disconnect() } }   // disconnect() drops every consumer with it
+        metricsKaroo = null
+        metrics = null; hrBpm = null; karooFtp = null
+        wBalPercent = null; decouplingPercent = null
+    }
+
     /** Called at master-on and whenever config changes, so the toggle takes effect without a restart.
      *  Posts a tick in 20 s rather than waiting a full interval: a START_STICKY restart can land well into
      *  an already-running countdown. (That tick may SKIP if the screen is on — which is sound, because a
@@ -477,6 +536,9 @@ class BridgeService : Service() {
         pendingErgBias.reset()
         ErgBias.seed(config.ergBiasW)   // start calibrated; there is no live command to measure against yet
         FileLog.event("receive start paired=${config.pairedAddress.ifEmpty { "any" }} sim=${config.simulate} ergBias=${config.ergBiasW}W")
+        metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000)
+        metricsConnect()
+        handler.removeCallbacks(metricsTick); handler.postDelayed(metricsTick, 1000)
         val owner = Any()
         val sourceGeneration = ++receiveGeneration
         receiveOwner.replace(owner)
@@ -555,6 +617,7 @@ class BridgeService : Service() {
         persistErgBias(Config(this)); ErgBias.forget()
         lastValues.clear()
         CorrectedFeed.clear()
+        metricsDisconnect()
         speedUnit = 0.01; speedUnitLocked = false; prevDistM = 0; prevElapsedS = 0
         zycleConnected = false; zycleSynced = false; sawIndoorBikeData = false; lastPowerMs = 0L; lastRawW = null; lastCorrectedW = null; lastSpeedKmh = null; lastCadence = null; lastResistance = null; lastSampleMs = 0L
         status = getString(R.string.status_stopped)
@@ -804,6 +867,7 @@ class BridgeService : Service() {
         runCatching { unregisterReceiver(btStateReceiver) }
         runCatching { unregisterReceiver(shutdownReceiver) }
         karooDisconnect()
+        metricsDisconnect()
         stopEmit(); stopReceive(); releaseWakeLock()
         foreground = false   // ...or the snapshot keeps reposting itself and holds the Service alive
         handler.removeCallbacks(snapshot)
@@ -882,6 +946,7 @@ class BridgeService : Service() {
                 "adv=$bleAdvOk apps=${mirror?.clientCount ?: 0} wake=${wakeLock?.isHeld == true} " +
                 "powerFresh=$powerFresh raw=$lastRawW corr=$lastCorrectedW cad=$lastCadence res=$resistance " +
                 "erg=${ErgBias.commanded} bias=${ErgBias.watts}W " +
+                "wbal=${wBalPercent} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
                 "level=${mirror?.levelDebug ?: "-"} ant=${if (antEnabled) antOk else null} stale=${staleCallbacks.get()}")
             handler.postDelayed(this, SNAPSHOT_MS)
         }
@@ -914,6 +979,8 @@ class BridgeService : Service() {
         private const val NOTIF_ID = 1
         private const val BT_RESTART_SETTLE_MS = 2000L   // let the BT stack settle before reopening the server
         private const val POWER_STALE_MS = 2000L   // ~8 missed frames at 4 Hz: covers a hiccup, not a dropout
+        private const val HR_STALE_MS = 5000L          // no Streaming HR for 5 s: treat as no HR
+        private const val HR_RESUBSCRIBE_MS = 10_000L   // after a stream terminal
         private const val ANT_RESTART_DELAY_MS = 1500L   // let the ANT service release the channel first
         private const val ERG_BIAS_PERSIST_MS = 60_000L  // at most one prefs write a minute; stopReceive flushes
         private const val SNAPSHOT_MS = 60_000L          // one state line a minute while the service is up
