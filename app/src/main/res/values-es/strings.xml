@@ -31,6 +31,7 @@
     <string name="config_scale_label">Ajuste de escala (%, entero)</string>
     <string name="config_offset_label">Offset (W, entero)</string>
     <string name="config_floor_label">Suelo ERG (W, 0 = off): por debajo de este target, no bajar más el comando</string>
+    <string name="config_wprime_label">W\' (kJ, 5–50) · capacidad anaeróbica; la CP es tu FTP del Karoo</string>
     <string name="config_save_correction">Guardar corrección</string>
     <string name="config_saved">Guardado</string>
     <string name="config_bike">Bicicleta (BLE)</string>
