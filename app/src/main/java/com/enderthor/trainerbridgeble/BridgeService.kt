@@ -319,7 +319,7 @@ class BridgeService : Service() {
     }
 
     private fun addHrConsumer(ks: io.hammerhead.karooext.KarooSystemService) {
-        val resubscribe = { hrBpm = null; handler.postDelayed({ if (metricsKaroo === ks) addHrConsumer(ks) }, HR_RESUBSCRIBE_MS) }
+        val resubscribe = { hrBpm = null; handler.postDelayed({ if (metricsKaroo === ks) runCatching { addHrConsumer(ks) }.onFailure { FileLog.event("metrics: HR resubscribe failed — ${it.message}") } }, HR_RESUBSCRIBE_MS) }
         ks.addConsumer<io.hammerhead.karooext.models.OnStreamState>(
             io.hammerhead.karooext.models.OnStreamState.StartStreaming(io.hammerhead.karooext.models.DataType.Type.HEART_RATE),
             onError = { resubscribe() }, onComplete = { resubscribe() },
@@ -407,7 +407,7 @@ class BridgeService : Service() {
         when (intent?.action) {
             ACTION_MASTER_ON -> { if (goForeground()) maybeStartReceive() }
             ACTION_MASTER_OFF -> {
-                stopEmit(); stopReceive(); releaseWakeLock(); karooDisconnect()
+                stopEmit(); stopReceive(); metricsDisconnect(); releaseWakeLock(); karooDisconnect()
                 Config(this).emitEnabled = false
                 foreground = false
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE); stopSelf()
@@ -875,7 +875,7 @@ class BridgeService : Service() {
         super.onDestroy()
     }
     override fun onTimeout(startId: Int) {
-        stopEmit(); stopReceive(); releaseWakeLock(); karooDisconnect()
+        stopEmit(); stopReceive(); metricsDisconnect(); releaseWakeLock(); karooDisconnect()
         foreground = false   // or a later EMIT_START would pass the foreground gate on a dying service
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE); stopSelf()
     }
