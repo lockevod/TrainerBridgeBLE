@@ -83,6 +83,11 @@ class ZycleClient(
     // elapsedRealtime, not wall-clock: a mid-ride clock re-sync would otherwise either trip the watchdog on
     // a healthy link or delay it past a real one, by the size of the correction.
     @Volatile private var lastMessageMs = 0L   // last notification, for the silent-link watchdog
+    // Link RSSI sampled every heartbeat; the state line shows last/min since its previous read (a weak link
+    // was the 1-dec disconnect loop at -91..-96 dBm). No GATT op: readRemoteRssi bypasses the op queue.
+    @Volatile private var rssiLast: Int? = null
+    @Volatile private var rssiMin: Int? = null
+    val rssiDebug: String get() = "${rssiLast ?: "-"}/${rssiMin ?: "-"}".also { rssiMin = null }
     private val reconnectPending = AtomicBoolean(false)
     @Volatile private var retryMs = SCAN_RETRY_MS   // scan backoff, reset once a connection SYNCS
     // Backoff for the connect -> fail -> rescan loop. It used to rescan every 2 s for ever: 9-sep, a weak link
@@ -165,6 +170,7 @@ class ZycleClient(
         override fun run() {
             if (stopped) return
             val g = gatt
+            if (g != null) runCatching { g.readRemoteRssi() }
             if (g != null && lastMessageMs != 0L && android.os.SystemClock.elapsedRealtime() - lastMessageMs > HEARTBEAT_TIMEOUT_MS) {
                 recycleGatt(g, "silent ${android.os.SystemClock.elapsedRealtime() - lastMessageMs}ms")
             }
@@ -474,6 +480,11 @@ class ZycleClient(
                     connecting.set(false); inFlightWrite = null; lastMessageMs = 0L
                 }) scheduleReconnect()
             }
+        }
+
+        override fun onReadRemoteRssi(g: BluetoothGatt, rssi: Int, status: Int) {
+            if (status != BluetoothGatt.GATT_SUCCESS || gatt !== g) return
+            rssiLast = rssi; rssiMin = minOf(rssiMin ?: rssi, rssi)
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {

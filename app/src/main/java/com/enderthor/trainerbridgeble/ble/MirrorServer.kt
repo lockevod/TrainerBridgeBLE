@@ -56,6 +56,8 @@ class MirrorServer(
      *  without this it is counted as a connected app: the UI shows a client that isn't there and every
      *  trainer connect triggers a needless advertising restart. */
     private val isTrainer: (String) -> Boolean = { false },
+    /** % of the last ERG target held when the app drops to its 10 W anti-stall. See [PowerRewrite.softenStallDrop]. */
+    private val stallReliefPercent: () -> Int = { 0 },
 ) {
     private val tag = "TBB/MirrorServer"
     private val handler = Handler(Looper.getMainLooper())
@@ -68,6 +70,10 @@ class MirrorServer(
     private val subscribers = ConcurrentHashMap<UUID, MutableSet<String>>()             // char uuid → subscribed client addrs
     private val clients = ConcurrentHashMap<String, BluetoothDevice>()                  // connected centrals
     private val ftmsControl = FtmsControlCoordinator()
+    /** The owner's last real ERG target, for [PowerRewrite.softenStallDrop]. Only admitted writes set it, and
+     *  whatever ends ERG (the opcodes ErgBias forgets on) or the session clears it: a 10 W at the start of the
+     *  next ride must stay 10 W, not become half of the last one's target. */
+    @Volatile private var lastAppTarget: Pair<String, Int>? = null   // (app address, W)
     /** Deadline for the admitted FTMS procedure. Without it one unanswered Control Point response wedges
      *  the gate and every later request — Request Control included — is refused for the rest of the ride. */
     /** The live procedure and its timer, kept together so a cancellation can prove it owns the deadline.
@@ -84,6 +90,23 @@ class MirrorServer(
     private var terminalSeq = 0   // so an older result's report timer cannot clear a newer one
     /** Accepted sends per app not yet reported by onNotificationSent. */
     private val unconfirmed = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+    /** Per-app delivery counters for the minute `state` line: accepted sends, Android's confirmations and
+     *  failures, and the last write the app made — tells "we sent, it landed" apart from "the app went quiet". */
+    private class LinkStats {
+        val sent = java.util.concurrent.atomic.AtomicInteger(); val ok = java.util.concurrent.atomic.AtomicInteger()
+        val fail = java.util.concurrent.atomic.AtomicInteger(); @Volatile var lastWriteMs = 0L
+    }
+    private val linkStats = ConcurrentHashMap<String, LinkStats>()
+    private val controlWatch = ControlWatch()   // binder threads: always under synchronized(controlWatch)
+    private fun stats(addr: String) = linkStats.getOrPut(addr) { LinkStats() }
+
+    /** One entry per connected app, counters since the previous call (which resets them). */
+    val linkDebug: String get() = clients.keys.joinToString(prefix = "[", postfix = "]") { addr ->
+        val st = stats(addr)
+        val w = st.lastWriteMs.takeIf { it > 0 }?.let { "${(SystemClock.elapsedRealtime() - it) / 1000}s" } ?: "-"
+        "${addr.takeLast(5)} sent=${st.sent.getAndSet(0)} ok=${st.ok.getAndSet(0)} fail=${st.fail.getAndSet(0)} " +
+            "pend=${unconfirmed[addr]?.get() ?: 0} write=$w"
+    }
     // touched from the GATT server binder thread, the client's binder thread and main — a plain ArrayDeque
     // can throw mid-poll when stop() clears it, and an exception on a binder callback kills the process
     private val pendingServices = java.util.concurrent.ConcurrentLinkedDeque<BluetoothGattService>()
@@ -139,7 +162,7 @@ class MirrorServer(
      *  starts advertising again the moment it drops — so advertising with no trainer behind us puts two
      *  identical devices in the air and lets an app bind to a bridge that has no data to give it. */
     fun setTrainerLinked(linked: Boolean) {
-        val controller = if (linked) null else ftmsControl.trainerDropped()
+        val controller = if (linked) null else ftmsControl.trainerDropped().also { lastAppTarget = null }
         if (trainerLinked == linked) {
             controller?.let { handler.post { cancelClient(it) } }
             return
@@ -384,9 +407,10 @@ class MirrorServer(
         // the app reconnects, gets a new generation, and is refused CONTROL_NOT_PERMITTED for the ride.
         procedureDeadline?.let { handler.removeCallbacks(it.second) }
         procedureDeadline = null
-        ftmsControl.clear()
+        ftmsControl.clear(); lastAppTarget = null
         terminalIndication = null; unconfirmed.clear()
         audienceWarned.clear()
+        dropAppLinks("rebuild")   // same reason as in stop(): close() alone would leave every app on a dead link
         clients.clear(); subscribers.clear()
         // ...and never keep broadcasting under the trainer's name with no server behind it: an app that
         // connects during the rebuild window finds no services and caches a broken device for the session.
@@ -403,6 +427,14 @@ class MirrorServer(
         handler.postDelayed(serverRetryRunnable, wait)
     }
 
+    /** close() alone leaves the ACL up: the next server reports the app as "connected" and the app never sees
+     *  a disconnect, so it never re-subscribes (1-dec, Bestcycling). Cancel every app link before closing. */
+    private fun dropAppLinks(why: String) {
+        if (clients.isEmpty()) return
+        clients.values.forEach { d -> runCatching { server?.cancelConnection(d) } }
+        FileLog.event("mirror $why: dropped ${clients.size} app link(s)")
+    }
+
     fun stop() {
         // Stop the advertiser UNCONDITIONALLY: the `advertising` flag is transiently false mid-restart, so
         // trusting it here can leave the phone broadcasting with a closed GATT server.
@@ -410,18 +442,20 @@ class MirrorServer(
         serviceAddOwner.clear()
         serviceAddWatchdog?.let { handler.removeCallbacks(it) }
         serviceAddWatchdog = null
-        ftmsControl.clear()
+        ftmsControl.clear(); lastAppTarget = null
         terminalIndication = null; unconfirmed.clear()
         audienceWarned.clear()
         procedureDeadline?.let { handler.removeCallbacks(it.second) }
         procedureDeadline = null
         stopAdvertising()
         handler.removeCallbacksAndMessages(null)   // pending adv starts / service retries must not outlive us
+        dropAppLinks("stop")
         runCatching { server?.close() }
         server = null
         restoreName()
         built.set(false); advBlueprint = null
-        chars.clear(); cache.clear(); subscribers.clear(); clients.clear(); pendingServices.clear()
+        chars.clear(); cache.clear(); subscribers.clear(); clients.clear(); pendingServices.clear(); linkStats.clear()
+        synchronized(controlWatch) { controlWatch.clear() }
         zycleLevel = newLevelAttribution(); lastZycleTelemetry = null; reanchorLevel = false
         deferredTelemetry.set(null)
     }
@@ -634,6 +668,7 @@ class MirrorServer(
 
     /** A value arrived from the trainer: correct power, cache, and notify every subscribed client. */
     fun onZycleValue(charUuid: UUID, value: ByteArray) {
+        synchronized(controlWatch) { controlWatch.check(SystemClock.elapsedRealtime()) }.forEach { FileLog.event(it) }
         if (charUuid == GattUuids.FTMS_CONTROL_POINT && value.size >= 3 &&
             value[0].toInt() and 0xFF == 0x80) {
             val opcode = value[1].toInt() and 0xFF
@@ -649,7 +684,10 @@ class MirrorServer(
             return
         }
         val out = when {
-            charUuid == GattUuids.INDOOR_BIKE_DATA -> PowerRewrite.correctIndoorBikeData(value, correction())
+            charUuid == GattUuids.INDOOR_BIKE_DATA -> {
+                PowerRewrite.indoorBikeResistance(value)?.let { zycleLevel.resistance = it }   // see LevelAttribution.press
+                PowerRewrite.correctIndoorBikeData(value, correction())
+            }
             charUuid == GattUuids.CYCLING_POWER_MEASUREMENT -> PowerRewrite.correctCyclingPower(value, correction())
             // Machine Status "Target Power Changed" echoes the (inverse-corrected) watts we commanded, so
             // correct it forward or the app reads back a target it never asked for
@@ -740,6 +778,7 @@ class MirrorServer(
                 srv.notifyCharacteristicChanged(dev, ch, indicate)
             }
             // a refused notification is a silently dropped sample — "power froze in the app"
+            if (ok) stats(dev.address).sent.incrementAndGet()
             if (!ok) {
                 FileLog.event("notify ${shortUuid(ch.uuid)} REFUSED (buffer full?) -> ${dev.address}")
                 pending.updateAndGet { maxOf(0, it - 1) }
@@ -867,11 +906,13 @@ class MirrorServer(
                 // central (e.g. the Garmin) can still discover us.
                 handler.post { restartAdvertising() }
             } else {
+                if (lastAppTarget?.first == device.address) lastAppTarget = null
                 val lostPending = ftmsControl.disconnected(device.address)?.also {
                     cancelProcedureDeadline(it.procedure)
                 } != null
                 clients.remove(device.address); subscribers.values.forEach { it.remove(device.address) }
-                unconfirmed.remove(device.address)
+                unconfirmed.remove(device.address); linkStats.remove(device.address)
+                synchronized(controlWatch) { controlWatch.forget(device.address) }
                 if (terminalIndication?.address == device.address) terminalIndication = null
                 onStatus(context.getString(R.string.status_app_disconnected, clients.size))
                 FileLog.event("app disconnected ${device.address} status=$status (${clients.size} left)")
@@ -900,9 +941,36 @@ class MirrorServer(
             runCatching { server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value) }
         }
 
+        /** The app's target moving right after a press says which way it read it: the line that shows a
+         *  "primero sube" from a grep (`level APP ... MISMATCH`). Bestcycling answers a press in ~60 ms. */
+        private fun logPressReading(before: Int?, after: Int) {
+            val (dir, at) = zycleLevel.lastPress ?: return
+            if (before == null || after == before || at == checkedPressAt) return
+            val ms = SystemClock.elapsedRealtime() - at
+            if (ms > PRESS_READ_MS) return
+            checkedPressAt = at
+            FileLog.event("level APP target $before->$after W ${ms}ms after press ${if (dir > 0) "+" else "-"}" +
+                if (Integer.signum(after - before) == dir) " OK" else " MISMATCH")
+        }
+        private var checkedPressAt = 0L
+
+        // ponytail: a target the trainer then refuses still counts; Bestcycling re-sends targets every ~20-40 s.
+        private fun noteControl(address: String, write: ByteArray) {
+            val target = if ((write[0].toInt() and 0xFF) == 0x05) PowerRewrite.targetPowerW(write) else null
+            synchronized(controlWatch) { controlWatch.onControl(address, target, SystemClock.elapsedRealtime()) }.forEach { FileLog.event(it) }
+            when (write[0].toInt() and 0xFF) {
+                0x05 -> PowerRewrite.targetPowerW(write)?.takeIf { it != PowerRewrite.STALL_DROP_W }?.let {
+                    logPressReading(lastAppTarget?.second, it)
+                    lastAppTarget = address to it
+                }
+                0x00, 0x01, 0x04, 0x08, 0x11 -> lastAppTarget = null
+            }
+        }
+
         override fun onCharacteristicWriteRequest(device: BluetoothDevice?, requestId: Int, ch: BluetoothGattCharacteristic?,
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?) {
             val uuid = ch?.uuid
+            device?.address?.let { stats(it).lastWriteMs = SystemClock.elapsedRealtime() }
             if (preparedWrite && uuid == GattUuids.FTMS_CONTROL_POINT) {
                 FileLog.event("app write ${shortUuid(uuid)} <- ${device?.address} PREPARED rejected")
                 if (responseNeeded) runCatching {
@@ -921,7 +989,8 @@ class MirrorServer(
             val tag = "${shortUuid(uuid)} <- ${device?.address}" +
                 (if (preparedWrite) " PREPARED off=$offset" else "") + (if (!responseNeeded) " noResp" else "")
             if (uuid != null && value != null) {
-                val out = if (GattUuids.carriesControl(uuid)) PowerRewrite.inverseTargetPower(value, correction()) else value
+                val out = if (GattUuids.carriesControl(uuid)) PowerRewrite.inverseTargetPower(
+                    PowerRewrite.softenStallDrop(value, lastAppTarget?.takeIf { it.first == device?.address }?.second, stallReliefPercent()), correction()) else value
                 // what the client asked for, unless the trainer's characteristic can't take a Write Command
                 val withResponse = responseNeeded ||
                     (ch.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE == 0)
@@ -951,6 +1020,7 @@ class MirrorServer(
                             val procedure = admission.procedure
                             FileLog.event("ftms ADMITTED op=0x%02X #%d <- %s#%d"
                                 .format(opcode, procedure.id, device.address, procedure.client?.generation ?: 0L))
+                            noteControl(device.address, value)
                             relayed = relayAdmitted(procedure, out, withResponse)
                         }
                         // Accepted, waiting its turn behind the procedure in flight. `relayed` stays true:
@@ -960,6 +1030,7 @@ class MirrorServer(
                         FtmsControlCoordinator.Admission.Held -> {
                             FileLog.event("ftms HELD op=0x%02X <- %s — behind the procedure in flight or the queue"
                                 .format(opcode, device.address))
+                            noteControl(device.address, value)
                             relayed = true
                         }
                     }
@@ -997,6 +1068,7 @@ class MirrorServer(
         override fun onNotificationSent(device: BluetoothDevice?, status: Int) {
             val addr = device?.address ?: return
             unconfirmed[addr]?.updateAndGet { maxOf(0, it - 1) }
+            stats(addr).let { if (status == BluetoothGatt.GATT_SUCCESS) it.ok.incrementAndGet() else it.fail.incrementAndGet() }
             val pending = terminalIndication?.takeIf { it.address == addr }
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 if (pending != null) terminalIndication = null
@@ -1250,6 +1322,7 @@ class MirrorServer(
         const val RESULT_WAIT_STEP_MS = 10L     // a notification reports within a connection event or two
         const val RESULT_WAIT_TRIES = 30        // ...so 300 ms of waiting means a report was lost
         const val PRESS_WAIT_MS = 300L          // a press's button came 2-300 ms after its frame in 961 logged presses
+        const val PRESS_READ_MS = 800L          // the app rewrites its target ~60 ms after a press it acts on
         const val RESULT_REPORT_MS = 2_000L     // an app confirms an indication within a few connection events
         /**
          * Callbacks retired while their start was STILL UNRESOLVED — and only those. The callback IS the

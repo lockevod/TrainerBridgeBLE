@@ -11,8 +11,8 @@ android {
         applicationId = "com.enderthor.trainerbridgeble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 202610181
-        versionName = "0.9.8"
+        versionCode = 202612191
+        versionName = "1.0.0"
     }
 
     buildTypes {
@@ -38,7 +38,7 @@ dependencies {
     // reads a smart trainer over ANT+. The trainer itself is read over BLE (central); this is TX-only.
     implementation(files("libs/android_antlib_4-16-0.aar"))
 
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("io.hammerhead:karoo-ext:1.1.9")
 
