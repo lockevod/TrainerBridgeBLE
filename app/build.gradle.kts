@@ -11,8 +11,8 @@ android {
         applicationId = "com.enderthor.trainerbridgeble"
         minSdk = 26
         targetSdk = 34
-        versionCode = 202610181
-        versionName = "0.9.9"
+        versionCode = 202612191
+        versionName = "1.0.0"
     }
 
     buildTypes {

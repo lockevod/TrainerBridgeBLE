@@ -188,8 +188,12 @@ class MonitorActivity : Activity() {
         speedTile.text = if (show) s?.lastSpeedKmh?.let { String.format("%.1f", it) } ?: "—" else "—"
         cadenceTile.text = if (show) s?.lastCadence?.toString() ?: "—" else "—"
         // `show` (master on + fresh trainer data) is the same gate the speed/cadence tiles use, defined above
-        wBalTile.text = if (show) s?.wBalPercent?.let { "$it %" } ?: "—" else "—"
-        decouplingTile.text = if (show) s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—" else "—"
+        wBalTile.text = if (!show) "—" else s?.wBalPercent?.let { "$it %" }
+            ?: if (s?.hasFtp == false) getString(R.string.monitor_no_ftp) else "—"
+        // no HR beats a computed value: a stale decoupling would hide that the strap is gone
+        decouplingTile.text = if (!show) "—" else if (s?.hasHr == false) getString(R.string.monitor_no_hr)
+            else s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—"
+        decouplingTile.setTextColor(if (show && s?.hasHr == false) Palette.DANGER else Palette.TEXT)
         resistTile.text = if (master) s?.resistance?.toString() ?: "—" else "—"
         controlTile.text = if (master) s?.lastControl ?: "—" else "—"
         val nudgeable = master && s?.receiving == true

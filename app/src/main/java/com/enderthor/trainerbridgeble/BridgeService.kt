@@ -290,6 +290,10 @@ class BridgeService : Service() {
     @Volatile private var hrBpm: Int? = null
     @Volatile private var hrAtMs = 0L        // elapsedRealtime of the last Streaming HR: a dropped strap stops delivering, and the last value must not live on
     @Volatile private var karooFtp: Int? = null
+    @Volatile private var hrStreamKind: String? = null
+    /** What the metric tiles are missing, so the monitor can say so instead of a bare "—". */
+    val hasHr: Boolean get() = hrBpm != null && android.os.SystemClock.elapsedRealtime() - hrAtMs <= HR_STALE_MS
+    val hasFtp: Boolean get() = karooFtp != null
 
     private val metricsTick = object : Runnable {
         override fun run() {
@@ -326,6 +330,8 @@ class BridgeService : Service() {
         ) { ev ->
             if (metricsKaroo !== ks) return@addConsumer   // late binder event after disconnect
             val st = ev.state
+            val kind = st::class.simpleName
+            if (kind != hrStreamKind) { hrStreamKind = kind; FileLog.event("metrics: HR stream $kind") }   // why decoupling stays empty
             if (st is io.hammerhead.karooext.models.StreamState.Streaming) {
                 val v = st.dataPoint.singleValue?.toInt()
                 if (v != null && v > 0) { hrBpm = v; hrAtMs = android.os.SystemClock.elapsedRealtime() } else hrBpm = null
@@ -338,7 +344,7 @@ class BridgeService : Service() {
         // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
         metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
-        metrics = null; hrBpm = null; karooFtp = null
+        metrics = null; hrBpm = null; karooFtp = null; hrStreamKind = null
         wBalPercent = null; decouplingPercent = null
     }
 
