@@ -31,6 +31,7 @@ class MonitorActivity : Activity() {
     private lateinit var cadenceTile: TextView
     private lateinit var wBalTile: TextView
     private lateinit var decouplingTile: TextView
+    private lateinit var couplingTile: TextView
     private lateinit var resistTile: TextView
     private lateinit var masterSwitch: android.widget.Switch
     private lateinit var startBtn: Button
@@ -88,6 +89,7 @@ class MonitorActivity : Activity() {
         val rowMetrics = tileRow(); mon.addView(rowMetrics)
         wBalTile = tile(rowMetrics, getString(R.string.monitor_tile_wbal), Palette.TEXT)
         decouplingTile = tile(rowMetrics, getString(R.string.monitor_tile_decoupling), Palette.TEXT)
+        couplingTile = tile(rowMetrics, getString(R.string.monitor_tile_coupling), Palette.TEXT)
         val row3 = tileRow(); mon.addView(row3)
         resistTile = tile(row3, "", Palette.OK)   // label lives in the caption above the ▼▲ arrows
         controlTile = tile(row3, getString(R.string.monitor_tile_control), Palette.MUTED).apply {   // fills the box right of resistance
@@ -193,6 +195,8 @@ class MonitorActivity : Activity() {
         // no HR beats a computed value: a stale decoupling would hide that the strap is gone
         decouplingTile.text = if (!show) "—" else if (s?.hasHr == false) getString(R.string.monitor_no_hr)
             else s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—"
+        couplingTile.text = if (!show || s?.hasHr == false) "—"
+            else s?.couplingPercent?.let { String.format(java.util.Locale.ROOT, "~%.0f %%", it) } ?: "—"   // ~: profile line, as KDouble
         decouplingTile.setTextColor(if (show && s?.hasHr == false) Palette.DANGER else Palette.TEXT)
         resistTile.text = if (master) s?.resistance?.toString() ?: "—" else "—"
         controlTile.text = if (master) s?.lastControl ?: "—" else "—"

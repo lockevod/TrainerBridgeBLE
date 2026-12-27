@@ -9,6 +9,27 @@ class SessionMetricsTest {
     private fun ride(m: SessionMetrics, seconds: Int, powerW: Int?, hr: Int? = null) =
         repeat(seconds) { m.onSecond(powerW, hr) }
 
+    /** FTP 200, max 180, threshold 92 % = 165.6: line through (50 W, 91.08) with slope 88.92 / 202.5. */
+    @Test fun couplingIsHrOverTheProfileLineAtTheEffectivePower() {
+        val m = SessionMetrics(20_000); m.setCp(200); m.setHrProfile(180, null)
+        repeat(170) { m.onSecond(150, 135) }
+        assertEquals(null, m.couplingPercent)                    // 3 min warm-up, then 30 samples
+        repeat(1500) { m.onSecond(150, 135) }                    // effective power settled at 150 W -> 134.99 bpm
+        assertEquals(0.0, m.couplingPercent!!, 0.2)
+        repeat(200) { m.onSecond(150, 142) }
+        assertEquals(5.2, m.couplingPercent!!, 0.2)
+        repeat(30) { m.onSecond(300, 142) }                      // hard effort: no samples once 10 s average over 120 %
+        assertEquals(5.2, m.couplingPercent!!, 0.2)
+        repeat(200) { m.onSecond(0, 120) }                       // coasting: the value goes after 3 min without samples
+        assertEquals(null, m.couplingPercent)
+    }
+
+    @Test fun couplingNeedsTheHrProfile() {
+        val m = SessionMetrics(20_000); m.setCp(200)
+        repeat(600) { m.onSecond(150, 135) }
+        assertEquals(null, m.couplingPercent)
+    }
+
     @Test fun belowCpStaysFull() {
         val m = SessionMetrics(20_000); m.setCp(250)
         ride(m, 600, 200)

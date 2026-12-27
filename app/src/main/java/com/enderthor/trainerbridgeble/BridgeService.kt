@@ -284,6 +284,8 @@ class BridgeService : Service() {
     // --- Session metrics: W' balance and Pw:HR decoupling (see SessionMetrics) ---------------------------
     @Volatile var wBalPercent: Int? = null; private set
     @Volatile var decouplingPercent: Double? = null; private set
+    @Volatile var couplingPercent: Double? = null; private set
+    @Volatile private var karooHr: Pair<Int, Int?>? = null   // max HR, top of zone 4 of 5
     private var metrics: com.enderthor.trainerbridgeble.metrics.SessionMetrics? = null
     /** Own Karoo connection for HR + FTP, alive only while receiving (the keep-awake one is optional). */
     private var metricsKaroo: io.hammerhead.karooext.KarooSystemService? = null
@@ -299,9 +301,10 @@ class BridgeService : Service() {
         override fun run() {
             val m = metrics ?: return
             karooFtp?.let { m.setCp(it) }
+            karooHr?.let { m.setHrProfile(it.first, it.second) }
             val hr = hrBpm?.takeIf { android.os.SystemClock.elapsedRealtime() - hrAtMs <= HR_STALE_MS }
             m.onSecond(freshPowerOrNull(), hr)
-            wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent
+            wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent; couplingPercent = m.couplingPercent
             handler.postDelayed(this, 1000)
         }
     }
@@ -316,6 +319,7 @@ class BridgeService : Service() {
         runCatching {
             ks.addConsumer<io.hammerhead.karooext.models.UserProfile>(onError = {}, onComplete = {}) { p ->
                 if (metricsKaroo === ks && p.ftp > 0) karooFtp = p.ftp
+                if (metricsKaroo === ks && p.maxHr > 0) karooHr = p.maxHr to p.heartRateZones.takeIf { it.size == 5 }?.get(3)?.max
             }
             addHrConsumer(ks)
             ks.connect { ok -> FileLog.event("metrics: Karoo system connected=$ok") }
@@ -344,8 +348,8 @@ class BridgeService : Service() {
         // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
         metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
-        metrics = null; hrBpm = null; karooFtp = null; hrStreamKind = null
-        wBalPercent = null; decouplingPercent = null
+        metrics = null; hrBpm = null; karooFtp = null; karooHr = null; hrStreamKind = null
+        wBalPercent = null; decouplingPercent = null; couplingPercent = null
     }
 
     /** Called at master-on and whenever config changes, so the toggle takes effect without a restart.
@@ -955,7 +959,7 @@ class BridgeService : Service() {
                 "adv=$bleAdvOk apps=${mirror?.clientCount ?: 0} wake=${wakeLock?.isHeld == true} " +
                 "powerFresh=$powerFresh raw=$lastRawW corr=$lastCorrectedW cad=$lastCadence res=$resistance " +
                 "erg=${ErgBias.commanded} bias=${ErgBias.watts}W " +
-                "wbal=${wBalPercent} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
+                "wbal=${wBalPercent} cpl=${couplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
                 "links=${mirror?.linkDebug ?: "-"} rssi=${(client as? com.enderthor.trainerbridgeble.ble.ZycleClient)?.rssiDebug ?: "-"} " +
                 "level=${mirror?.levelDebug ?: "-"} ant=${if (antEnabled) antOk else null} stale=${staleCallbacks.get()}")
             handler.postDelayed(this, SNAPSHOT_MS)
