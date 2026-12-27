@@ -290,6 +290,7 @@ class BridgeService : Service() {
     private val couplingStore by lazy { com.enderthor.trainerbridgeble.metrics.CouplingStore(filesDir) }
     private val couplingIo = java.util.concurrent.Executors.newSingleThreadExecutor()   // tiny files, but never on the main thread
     private var metricsTicks = 0
+    private var metricsSim = false   // any simulated second: the session is not the rider's, never learned from
     private fun couplingIo(what: String, block: () -> Unit) = couplingIo.execute {
         runCatching(block).onFailure { FileLog.event("coupling: $what FAILED — ${it.message}") }
     }
@@ -307,13 +308,14 @@ class BridgeService : Service() {
     private val metricsTick = object : Runnable {
         override fun run() {
             val m = metrics ?: return
+            if (simSource != null) metricsSim = true
             karooFtp?.let { m.setCp(it) }
             karooHr?.let { m.setHrProfile(it.first, it.second, it.third) }
             val hr = hrBpm?.takeIf { android.os.SystemClock.elapsedRealtime() - hrAtMs <= HR_STALE_MS }
             m.onSecond(freshPowerOrNull(), hr)
             wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent; couplingPercent = m.couplingPercent
             couplingPersonal = m.couplingPersonal
-            if (++metricsTicks % 60 == 0) m.rideSummary(System.currentTimeMillis())?.takeIf { simSource == null }?.let { s -> couplingIo("checkpoint") { couplingStore.checkpoint(s) } }
+            if (++metricsTicks % 60 == 0) m.rideSummary(System.currentTimeMillis())?.takeIf { !metricsSim }?.let { s -> couplingIo("checkpoint") { couplingStore.checkpoint(s) } }
             handler.postDelayed(this, 1000)
         }
     }
@@ -357,7 +359,7 @@ class BridgeService : Service() {
         // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
         metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
-        metrics?.let { m -> val s = m.rideSummary(System.currentTimeMillis())?.takeIf { simSource == null }; couplingIo("close") { couplingStore.close(s) } }
+        metrics?.let { m -> val s = m.rideSummary(System.currentTimeMillis())?.takeIf { !metricsSim }; couplingIo("close") { couplingStore.close(s) } }
         metrics = null; hrBpm = null; karooFtp = null; karooHr = null; hrStreamKind = null
         wBalPercent = null; decouplingPercent = null; couplingPercent = null; couplingPersonal = false
     }
@@ -559,6 +561,7 @@ class BridgeService : Service() {
         ErgBias.seed(config.ergBiasW)   // start calibrated; there is no live command to measure against yet
         FileLog.event("receive start paired=${config.pairedAddress.ifEmpty { "any" }} sim=${config.simulate} ergBias=${config.ergBiasW}W")
         if (metrics == null) metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000).also { m ->
+            metricsSim = simSource != null
             // The line is built at the first second with FTP + HR profile, which the Karoo delivers well after this read.
             couplingIo("history") {
                 val rides = couplingStore.history()

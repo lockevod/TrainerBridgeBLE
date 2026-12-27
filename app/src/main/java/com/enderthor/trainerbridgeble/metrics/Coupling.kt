@@ -91,16 +91,28 @@ class CouplingStore(dir: File) {
     private val hist = File(dir, "coupling_history.txt")
     private val cur = File(dir, "coupling_current.txt")
 
-    /** Folds in a session that never closed, then the history. */
-    @Synchronized fun history(): List<RideSummary> { close(read(cur).firstOrNull()); return read(hist) }
+    // Until history() has read both files, nothing is written: a checkpoint over a session not yet folded in
+    // would lose it, and a history that could not be read must not be replaced.
+    private var ready = false
 
-    @Synchronized fun checkpoint(s: RideSummary) = write(cur, listOf(s))
+    /** Folds in a session that never closed, then the history. */
+    @Synchronized fun history(): List<RideSummary> {
+        val left = read(cur).firstOrNull(); val old = read(hist)
+        ready = true
+        // Already in the history: the process died between close()'s history write and its delete.
+        if (left != null && left.endEpochMs == old.firstOrNull()?.endEpochMs) cur.delete() else close(left)
+        return read(hist)
+    }
+
+    @Synchronized fun checkpoint(s: RideSummary) { if (ready) write(cur, listOf(s)) }
 
     /** The session ended: [s] (null if too short to learn from) joins the history — as part of the newest ride
      *  if that ended under [SAME_RIDE_MS] before: "2 rides" must be two rides, not one with a restart in it.
-     *  ponytail: a kill between the write and the delete counts that session twice; needs a session id to close. */
+     *  The checkpoint is brought up to [s] first, so a kill before the delete is recognised by [history]. */
     @Synchronized fun close(s: RideSummary?) {
+        if (!ready) return
         if (s != null) {
+            write(cur, listOf(s))
             val old = read(hist)
             val same = old.firstOrNull()?.takeIf { Math.abs(s.endEpochMs - it.endEpochMs) < SAME_RIDE_MS }
             write(hist, (if (same != null) listOf((same + s).capped()) + old.drop(1) else listOf(s) + old).take(HISTORY))

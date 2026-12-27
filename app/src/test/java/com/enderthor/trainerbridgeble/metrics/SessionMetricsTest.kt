@@ -73,6 +73,14 @@ class SessionMetricsTest {
         assertEquals(800.0, merged.n, 1e-9); assertEquals(137.875, merged.xMean, 1e-9); assertEquals(131.4375, merged.yMean, 1e-9)
         assertEquals(1e6 + 150.0 * 50.5 * 50.5, merged.sxx, 1e-6)
         assertEquals(1, store.history().count { it.endEpochMs >= 60 * day })
+        // killed between close()'s history write and its delete: the checkpoint left behind is not counted again
+        java.io.File(dir, "coupling_current.txt").writeText(merged.encode())
+        assertEquals(merged, CouplingStore(dir).history().first())
+        assertEquals(false, java.io.File(dir, "coupling_current.txt").exists())
+        // before history() nothing is written: a checkpoint would replace a session not yet folded in
+        java.io.File(dir, "coupling_current.txt").writeText(ride(90 * day).encode())
+        CouplingStore(dir).apply { checkpoint(ride(91 * day)); close(ride(92 * day)) }
+        assertEquals(90 * day, CouplingStore(dir).history().first().endEpochMs)
         dir.deleteRecursively()
     }
 
