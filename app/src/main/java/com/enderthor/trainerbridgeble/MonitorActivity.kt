@@ -196,7 +196,7 @@ class MonitorActivity : Activity() {
         decouplingTile.text = if (!show) "—" else if (s?.hasHr == false) getString(R.string.monitor_no_hr)
             else s?.decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f %%", it) } ?: "—"
         couplingTile.text = if (!show || s?.hasHr == false) "—"
-            else s?.couplingPercent?.let { String.format(java.util.Locale.ROOT, "~%.0f %%", it) } ?: "—"   // ~: profile line, as KDouble
+            else s?.couplingPercent?.let { String.format(java.util.Locale.ROOT, if (s.couplingPersonal) "%.0f %%" else "~%.0f %%", it) } ?: "—"   // ~: still a typical rider's line, as KDouble
         decouplingTile.setTextColor(if (show && s?.hasHr == false) Palette.DANGER else Palette.TEXT)
         resistTile.text = if (master) s?.resistance?.toString() ?: "—" else "—"
         controlTile.text = if (master) s?.lastControl ?: "—" else "—"

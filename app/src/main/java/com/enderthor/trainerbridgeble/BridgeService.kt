@@ -285,7 +285,14 @@ class BridgeService : Service() {
     @Volatile var wBalPercent: Int? = null; private set
     @Volatile var decouplingPercent: Double? = null; private set
     @Volatile var couplingPercent: Double? = null; private set
-    @Volatile private var karooHr: Pair<Int, Int?>? = null   // max HR, top of zone 4 of 5
+    @Volatile var couplingPersonal = false; private set
+    @Volatile private var karooHr: Triple<Int, Int?, Int>? = null   // max HR, top of zone 4 of 5, resting HR
+    private val couplingStore by lazy { com.enderthor.trainerbridgeble.metrics.CouplingStore(filesDir) }
+    private val couplingIo = java.util.concurrent.Executors.newSingleThreadExecutor()   // tiny files, but never on the main thread
+    private var metricsTicks = 0
+    private fun couplingIo(what: String, block: () -> Unit) = couplingIo.execute {
+        runCatching(block).onFailure { FileLog.event("coupling: $what FAILED — ${it.message}") }
+    }
     private var metrics: com.enderthor.trainerbridgeble.metrics.SessionMetrics? = null
     /** Own Karoo connection for HR + FTP, alive only while receiving (the keep-awake one is optional). */
     private var metricsKaroo: io.hammerhead.karooext.KarooSystemService? = null
@@ -301,10 +308,12 @@ class BridgeService : Service() {
         override fun run() {
             val m = metrics ?: return
             karooFtp?.let { m.setCp(it) }
-            karooHr?.let { m.setHrProfile(it.first, it.second) }
+            karooHr?.let { m.setHrProfile(it.first, it.second, it.third) }
             val hr = hrBpm?.takeIf { android.os.SystemClock.elapsedRealtime() - hrAtMs <= HR_STALE_MS }
             m.onSecond(freshPowerOrNull(), hr)
             wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent; couplingPercent = m.couplingPercent
+            couplingPersonal = m.couplingPersonal
+            if (++metricsTicks % 60 == 0) m.rideSummary(System.currentTimeMillis())?.let { s -> couplingIo("checkpoint") { couplingStore.checkpoint(s) } }
             handler.postDelayed(this, 1000)
         }
     }
@@ -319,7 +328,7 @@ class BridgeService : Service() {
         runCatching {
             ks.addConsumer<io.hammerhead.karooext.models.UserProfile>(onError = {}, onComplete = {}) { p ->
                 if (metricsKaroo === ks && p.ftp > 0) karooFtp = p.ftp
-                if (metricsKaroo === ks && p.maxHr > 0) karooHr = p.maxHr to p.heartRateZones.takeIf { it.size == 5 }?.get(3)?.max
+                if (metricsKaroo === ks && p.maxHr > 0) karooHr = Triple(p.maxHr, p.heartRateZones.takeIf { it.size == 5 }?.get(3)?.max, p.restingHr)
             }
             addHrConsumer(ks)
             ks.connect { ok -> FileLog.event("metrics: Karoo system connected=$ok") }
@@ -348,8 +357,9 @@ class BridgeService : Service() {
         // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
         metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
+        metrics?.let { m -> val s = m.rideSummary(System.currentTimeMillis()); couplingIo("close") { couplingStore.close(s) } }
         metrics = null; hrBpm = null; karooFtp = null; karooHr = null; hrStreamKind = null
-        wBalPercent = null; decouplingPercent = null; couplingPercent = null
+        wBalPercent = null; decouplingPercent = null; couplingPercent = null; couplingPersonal = false
     }
 
     /** Called at master-on and whenever config changes, so the toggle takes effect without a restart.
@@ -548,7 +558,14 @@ class BridgeService : Service() {
         pendingErgBias.reset()
         ErgBias.seed(config.ergBiasW)   // start calibrated; there is no live command to measure against yet
         FileLog.event("receive start paired=${config.pairedAddress.ifEmpty { "any" }} sim=${config.simulate} ergBias=${config.ergBiasW}W")
-        if (metrics == null) metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000)
+        if (metrics == null) metrics = com.enderthor.trainerbridgeble.metrics.SessionMetrics(config.wPrimeKj * 1000).also { m ->
+            // The line is built at the first second with FTP + HR profile, which the Karoo delivers well after this read.
+            couplingIo("history") {
+                val rides = couplingStore.history()
+                handler.post { if (metrics === m) m.setCouplingHistory(rides, System.currentTimeMillis()) }
+                FileLog.event("coupling: ${rides.size} earlier sessions")
+            }
+        }
         metricsConnect()
         handler.removeCallbacks(metricsTick); handler.postDelayed(metricsTick, 1000)
         val owner = Any()
@@ -959,7 +976,7 @@ class BridgeService : Service() {
                 "adv=$bleAdvOk apps=${mirror?.clientCount ?: 0} wake=${wakeLock?.isHeld == true} " +
                 "powerFresh=$powerFresh raw=$lastRawW corr=$lastCorrectedW cad=$lastCadence res=$resistance " +
                 "erg=${ErgBias.commanded} bias=${ErgBias.watts}W " +
-                "wbal=${wBalPercent} cpl=${couplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
+                "wbal=${wBalPercent} cpl=${couplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }}${if (couplingPersonal) "" else "~"} dec=${decouplingPercent?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }} hr=${hrBpm} cp=${karooFtp} " +
                 "links=${mirror?.linkDebug ?: "-"} rssi=${(client as? com.enderthor.trainerbridgeble.ble.ZycleClient)?.rssiDebug ?: "-"} " +
                 "level=${mirror?.levelDebug ?: "-"} ant=${if (antEnabled) antOk else null} stale=${staleCallbacks.get()}")
             handler.postDelayed(this, SNAPSHOT_MS)
