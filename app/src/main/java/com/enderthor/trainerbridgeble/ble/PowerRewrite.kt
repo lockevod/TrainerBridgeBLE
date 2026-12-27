@@ -147,6 +147,10 @@ object PowerRewrite {
         /** The last 0x2AD2 Resistance Level relayed to the app. Logged only: the app does NOT read presses
          *  against it (29-nov), but keep measuring in case a Bestcycling update starts to. */
         @Volatile var resistance: Int? = null
+        private var appTargetW: Int? = null; private var appTargetAt = 0L
+
+        /** The app's own ERG target (its watts, before the inverse correction) changed, or ended (null). */
+        @Synchronized fun onAppTarget(watts: Int?, nowMs: Long) { appTargetW = watts; appTargetAt = nowMs }
 
         /** A telemetry frame: RIDER/SERVO for a step (SERVO may still be claimed by [onButton]), null if none. */
         @Synchronized fun onLevel(raw: Int, nowMs: Long): String? {
@@ -240,20 +244,34 @@ object PowerRewrite {
          * ponytail: 2.0-2.2 s is left alone (a jump read as a step would be many notches); +3..+5 never observed.
          * shortcut: a - after a pause lands no lower than [PAUSE_FLOOR], so near raw 0 two more - presses show and the
          * rest are lost at 0 (as are + past raw 247 at 255); no FLOOR line in any ride log 8-29 nov.
+         *
+         * 20-dic: raw was only a correlate too. In ERG the app reads against ITS OWN target / 5 (the level a Zycle
+         * holds for that power): 8-nov..20-dic, 75 of 75 answered presses after a pause read + at shown > target/5
+         * and - under it; raw+8 failed once the corrected target ran 50 W over the trainer's (303 W: raw 51, shown
+         * 59 < 60.6 read as -). So with a known target the side is target/5 +2 / -3 (+ seen from +0.4, - from -1.6).
+         * And a press the app did not answer leaves it reading the next one the same absolute way, however soon
+         * (20-dic 201 s; 4 of 4 since 8-nov), so that one is placed as after a pause too.
          */
         private fun press(s: Int, delta: Int, raw: Int, nowMs: Long): Int {
             val step = Integer.signum(delta)
             val gap = nowMs - shownAt
             val next = s + delta
             // Near the floor raw-1 would leave nothing under it for the next -: raw+2 still reads - (6 of 6).
-            val target = if (step > 0) raw + PAUSE_UP else maxOf(raw - PAUSE_DOWN, PAUSE_FLOOR)
-            val shownNow = if (gap < PAUSE_MS || (next - target) * step >= 0) clampLevel(next) else clampLevel(target)
+            val erg = appTargetW?.takeIf { it > STALL_W }
+            val target = when {
+                erg == null -> if (step > 0) raw + PAUSE_UP else maxOf(raw - PAUSE_DOWN, PAUSE_FLOOR)
+                step > 0 -> erg / 5 + ERG_UP
+                else -> maxOf((erg + 4) / 5 - ERG_DOWN, PAUSE_FLOOR)
+            }
+            val unanswered = erg != null && gap >= ANSWER_MS && appTargetAt < shownAt
+            val paused = gap >= PAUSE_MS || unanswered
+            val shownNow = if (!paused || (next - target) * step >= 0) clampLevel(next) else clampLevel(target)
             if (shownNow == s) return s.also { log("level PRESS ${if (step > 0) "+" else "-"} LOST at the clamp shown=$s raw=$raw") }
             shownAt = nowMs
             lastPress = step to nowMs
             // One line per press, so a ride log answers "which way did the app read it" with a grep (APP lines).
             log("level PRESS ${if (step > 0) "+" else "-"} gap=${gap}ms shown=$s->$shownNow raw=$raw res=$resistance" +
-                if (shownNow != clampLevel(next)) " PAUSE (moved to its side of raw)" else "")
+                if (shownNow != clampLevel(next)) " PAUSE (moved to its side of ${if (erg != null) "target $erg W" else "raw"})" else "")
             return shownNow
         }
 
@@ -296,6 +314,10 @@ object PowerRewrite {
     private const val PAUSE_DOWN = 1   // - read at <= raw+2: 3 of margin
     private const val PAUSE_FLOOR = 2  // ...but never under this: raw+1 and raw+2 read - too (8-29 nov)
     private const val PAUSE_MS = 2_200L   // Bestcycling's switch is ~2 s (1.91 s step, 2.11 s sign); margin for jitter
+    private const val ERG_UP = 2       // + read from target/5 +0.4 up: floor + 2 is >= +1.2
+    private const val ERG_DOWN = 3     // - read from target/5 -1.6 down (-0.6 read as nothing): ceil - 3 is <= -2.2
+    private const val STALL_W = 10     // Bestcycling's anti-stall target: no ERG reference, it ignores presses there
+    private const val ANSWER_MS = 800L // the app answers in ~60 ms (max seen 635); bursts run down to 17 ms apart
     private const val MAX_EARLY_PRESSES = 8   // a burst is a handful; the window expires the rest anyway
 
     /** FTMS Control Point Set Target Power (0x05, uint16 W LE) → inverse-correct the watts. Other ops pass. */

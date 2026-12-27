@@ -961,9 +961,10 @@ class MirrorServer(
             when (write[0].toInt() and 0xFF) {
                 0x05 -> PowerRewrite.targetPowerW(write)?.takeIf { it != PowerRewrite.STALL_DROP_W }?.let {
                     logPressReading(lastAppTarget?.second, it)
+                    if (it != lastAppTarget?.second) zycleLevel.onAppTarget(it, SystemClock.elapsedRealtime())
                     lastAppTarget = address to it
                 }
-                0x00, 0x01, 0x04, 0x08, 0x11 -> lastAppTarget = null
+                0x00, 0x01, 0x04, 0x08, 0x11 -> { lastAppTarget = null; zycleLevel.onAppTarget(null, SystemClock.elapsedRealtime()) }
             }
         }
 

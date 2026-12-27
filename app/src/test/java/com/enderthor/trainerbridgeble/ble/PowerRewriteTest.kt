@@ -188,6 +188,43 @@ class PowerRewriteTest {
         assertEquals(9600L, floor.lastPress?.second)
     }
 
+    /** 20-dic replay: in ERG the app reads a press after a pause against its own target / 5, not raw. */
+    @Test fun levelAttribution_inErgAPressAfterAPauseIsShownOnItsSideOfTheAppTarget() {
+        val up = PowerRewrite.LevelAttribution()
+        up.onLevel(9, 0); up.onLevel(50, 1000)               // shown 40, servo to 50
+        up.onAppTarget(303, 2000)                            // 60.6: raw+8 = 59 read as -
+        up.onLevel(51, 9000); up.onButton(51, 9010)
+        assertEquals(62, up.shown)
+        up.onAppTarget(306, 9070)
+        up.onLevel(50, 20_000); up.onButton(50, 20_010)      // 61.2 -> ceil 62 - 3
+        assertEquals(59, up.shown)
+
+        // the app ignored the last press (target unchanged): the next one, 1 s later, is read the same way
+        val ignored = PowerRewrite.LevelAttribution()
+        ignored.onLevel(12, 0); ignored.onLevel(12, 1000)    // shown 40
+        ignored.onAppTarget(76, 2000)                        // 15.2
+        ignored.onLevel(11, 9000); ignored.onButton(11, 9010)
+        assertEquals(13, ignored.shown)                      // ceil 16 - 3
+        ignored.onLevel(12, 10_000); ignored.onButton(12, 10_010)
+        assertEquals(17, ignored.shown)                      // not 14, which read as - (20-dic 202 s)
+        ignored.onAppTarget(78, 10_070)                      // answered: the next quick one is a plain step
+        ignored.onLevel(11, 11_000); ignored.onButton(11, 11_010)
+        assertEquals(16, ignored.shown)
+
+        // a burst faster than the app can answer stays a run of plain steps
+        val burst = PowerRewrite.LevelAttribution()
+        burst.onLevel(12, 0); burst.onLevel(12, 1000); burst.onAppTarget(76, 2000)
+        burst.onLevel(13, 9000); burst.onButton(13, 9010)    // 41: already over 17
+        burst.onLevel(12, 9300); burst.onButton(12, 9310)
+        assertEquals(40, burst.shown)
+
+        // the 10 W anti-stall target is no reference: the raw rule stays
+        val stall = PowerRewrite.LevelAttribution()
+        stall.onLevel(27, 0); stall.onLevel(28, 1000); stall.onAppTarget(10, 2000)
+        stall.onLevel(27, 9000); stall.onButton(27, 9010)
+        assertEquals(26, stall.shown)
+    }
+
     @Test fun indoorBikeResistance_readsTheField() {
         val f = "7408570082007C05002D008A001702".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         assertEquals(45, PowerRewrite.indoorBikeResistance(f))
