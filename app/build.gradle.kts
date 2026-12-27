@@ -40,7 +40,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("io.hammerhead:karoo-ext:1.1.9")
+    implementation("io.hammerhead:karoo-ext:1.1.10")
 
     testImplementation("junit:junit:4.13.2")
 }
