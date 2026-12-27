@@ -218,11 +218,19 @@ class PowerRewriteTest {
         burst.onLevel(12, 9300); burst.onButton(12, 9310)
         assertEquals(40, burst.shown)
 
-        // the 10 W anti-stall target is no reference: the raw rule stays
-        val stall = PowerRewrite.LevelAttribution()
-        stall.onLevel(27, 0); stall.onLevel(28, 1000); stall.onAppTarget(10, 2000)
-        stall.onLevel(27, 9000); stall.onButton(27, 9010)
-        assertEquals(26, stall.shown)
+        // ERG ended (or the app left): back to the raw rule
+        val ended = PowerRewrite.LevelAttribution()
+        ended.onLevel(27, 0); ended.onLevel(28, 1000); ended.onAppTarget(250, 2000); ended.onAppTarget(null, 3000)
+        ended.onLevel(27, 9000); ended.onButton(27, 9010)
+        assertEquals(26, ended.shown)
+
+        // the same target re-sent, or the workout changing it 1.5 s later, is not an answer to the press
+        val resent = PowerRewrite.LevelAttribution()
+        resent.onLevel(12, 0); resent.onLevel(12, 1000); resent.onAppTarget(76, 2000)
+        resent.onLevel(11, 9000); resent.onButton(11, 9010)  // 13
+        resent.onAppTarget(76, 9500); resent.onAppTarget(80, 10_600)
+        resent.onLevel(12, 10_800); resent.onButton(12, 10_810)
+        assertEquals(18, resent.shown)                       // 80 / 5 + 2, not 14
     }
 
     @Test fun indoorBikeResistance_readsTheField() {

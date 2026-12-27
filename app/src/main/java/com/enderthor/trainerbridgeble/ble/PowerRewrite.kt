@@ -149,8 +149,13 @@ object PowerRewrite {
         @Volatile var resistance: Int? = null
         private var appTargetW: Int? = null; private var appTargetAt = 0L
 
-        /** The app's own ERG target (its watts, before the inverse correction) changed, or ended (null). */
-        @Synchronized fun onAppTarget(watts: Int?, nowMs: Long) { appTargetW = watts; appTargetAt = nowMs }
+        /** The app's own ERG target (its watts, before the inverse correction), or null once ERG ended. Only a
+         *  CHANGE is stamped: the app re-sends the same target every second, and that is no answer to a press.
+         *  Its 10 W anti-stall write never comes here (the target it will return to stays; it ignores presses then). */
+        @Synchronized fun onAppTarget(watts: Int?, nowMs: Long) {
+            if (watts == appTargetW) return
+            appTargetW = watts; appTargetAt = nowMs
+        }
 
         /** A telemetry frame: RIDER/SERVO for a step (SERVO may still be claimed by [onButton]), null if none. */
         @Synchronized fun onLevel(raw: Int, nowMs: Long): String? {
@@ -257,13 +262,14 @@ object PowerRewrite {
             val gap = nowMs - shownAt
             val next = s + delta
             // Near the floor raw-1 would leave nothing under it for the next -: raw+2 still reads - (6 of 6).
-            val erg = appTargetW?.takeIf { it > STALL_W }
+            val erg = appTargetW?.takeIf { it > 0 }
             val target = when {
                 erg == null -> if (step > 0) raw + PAUSE_UP else maxOf(raw - PAUSE_DOWN, PAUSE_FLOOR)
                 step > 0 -> erg / 5 + ERG_UP
                 else -> maxOf((erg + 4) / 5 - ERG_DOWN, PAUSE_FLOOR)
             }
-            val unanswered = erg != null && gap >= ANSWER_MS && appTargetAt < shownAt
+            // An answer is a target change soon after the press, not the workout's own change a while later.
+            val unanswered = erg != null && gap >= ANSWER_MS && appTargetAt - shownAt !in 0..ANSWER_MS
             val paused = gap >= PAUSE_MS || unanswered
             val shownNow = if (!paused || (next - target) * step >= 0) clampLevel(next) else clampLevel(target)
             if (shownNow == s) return s.also { log("level PRESS ${if (step > 0) "+" else "-"} LOST at the clamp shown=$s raw=$raw") }
@@ -316,7 +322,6 @@ object PowerRewrite {
     private const val PAUSE_MS = 2_200L   // Bestcycling's switch is ~2 s (1.91 s step, 2.11 s sign); margin for jitter
     private const val ERG_UP = 2       // + read from target/5 +0.4 up: floor + 2 is >= +1.2
     private const val ERG_DOWN = 3     // - read from target/5 -1.6 down (-0.6 read as nothing): ceil - 3 is <= -2.2
-    private const val STALL_W = 10     // Bestcycling's anti-stall target: no ERG reference, it ignores presses there
     private const val ANSWER_MS = 800L // the app answers in ~60 ms (max seen 635); bursts run down to 17 ms apart
     private const val MAX_EARLY_PRESSES = 8   // a burst is a handful; the window expires the rest anyway
 

@@ -313,7 +313,7 @@ class BridgeService : Service() {
             m.onSecond(freshPowerOrNull(), hr)
             wBalPercent = m.wBalPercent; decouplingPercent = m.decouplingPercent; couplingPercent = m.couplingPercent
             couplingPersonal = m.couplingPersonal
-            if (++metricsTicks % 60 == 0) m.rideSummary(System.currentTimeMillis())?.let { s -> couplingIo("checkpoint") { couplingStore.checkpoint(s) } }
+            if (++metricsTicks % 60 == 0) m.rideSummary(System.currentTimeMillis())?.takeIf { simSource == null }?.let { s -> couplingIo("checkpoint") { couplingStore.checkpoint(s) } }
             handler.postDelayed(this, 1000)
         }
     }
@@ -357,7 +357,7 @@ class BridgeService : Service() {
         // karoo-ext disconnect() removes a listener per attempt and skips unbindService if one throws: retry until it unbinds
         metricsKaroo?.let { ks -> repeat(3) { if (runCatching { ks.disconnect() }.isSuccess) return@let } }
         metricsKaroo = null
-        metrics?.let { m -> val s = m.rideSummary(System.currentTimeMillis()); couplingIo("close") { couplingStore.close(s) } }
+        metrics?.let { m -> val s = m.rideSummary(System.currentTimeMillis())?.takeIf { simSource == null }; couplingIo("close") { couplingStore.close(s) } }
         metrics = null; hrBpm = null; karooFtp = null; karooHr = null; hrStreamKind = null
         wBalPercent = null; decouplingPercent = null; couplingPercent = null; couplingPersonal = false
     }

@@ -17,6 +17,12 @@ data class RideSummary(
     fun varOk() = n > 0 && sqrt(sxx / n) >= 0.10 * ftp
     /** One ride never counts for more than an hour of samples. */
     fun capped(): RideSummary = if (n <= N_CAP) this else (N_CAP / n).let { k -> copy(n = n * k, sxx = sxx * k, sxy = sxy * k, syy = syy * k) }
+    /** Both as one ride (pooled moments): the two halves of a session split by a master off/on or a restart. */
+    operator fun plus(o: RideSummary): RideSummary {
+        val m = n + o.n; val dx = o.xMean - xMean; val dy = o.yMean - yMean; val k = n * o.n / m
+        return RideSummary(m, xMean + dx * o.n / m, yMean + dy * o.n / m, sxx + o.sxx + k * dx * dx, sxy + o.sxy + k * dx * dy,
+            syy + o.syy + k * dy * dy, o.ftp, maxOf(endEpochMs, o.endEpochMs))
+    }
     fun encode() = listOf(n, xMean, yMean, sxx, sxy, syy, ftp, endEpochMs).joinToString(";")
 
     companion object {
@@ -24,7 +30,8 @@ data class RideSummary(
         fun decode(line: String): RideSummary? = runCatching {
             val f = line.trim().split(";")
             RideSummary(f[0].toDouble(), f[1].toDouble(), f[2].toDouble(), f[3].toDouble(), f[4].toDouble(), f[5].toDouble(), f[6].toInt(), f[7].toLong())
-                .takeIf { f.size == 8 && listOf(it.n, it.xMean, it.yMean, it.sxx, it.sxy, it.syy).all(Double::isFinite) }
+                .takeIf { f.size == 8 && listOf(it.n, it.xMean, it.yMean, it.sxx, it.sxy, it.syy).all(Double::isFinite) &&
+                    it.n > 0 && it.sxx >= 0 && it.syy >= 0 && it.ftp in 50..600 }
         }.getOrNull()
     }
 }
@@ -89,9 +96,15 @@ class CouplingStore(dir: File) {
 
     @Synchronized fun checkpoint(s: RideSummary) = write(cur, listOf(s))
 
-    /** The session ended: [s] (null if too short to learn from) joins the history. */
+    /** The session ended: [s] (null if too short to learn from) joins the history — as part of the newest ride
+     *  if that ended under [SAME_RIDE_MS] before: "2 rides" must be two rides, not one with a restart in it.
+     *  ponytail: a kill between the write and the delete counts that session twice; needs a session id to close. */
     @Synchronized fun close(s: RideSummary?) {
-        if (s != null) write(hist, (listOf(s) + read(hist)).take(HISTORY))
+        if (s != null) {
+            val old = read(hist)
+            val same = old.firstOrNull()?.takeIf { Math.abs(s.endEpochMs - it.endEpochMs) < SAME_RIDE_MS }
+            write(hist, (if (same != null) listOf((same + s).capped()) + old.drop(1) else listOf(s) + old).take(HISTORY))
+        }
         cur.delete()
     }
 
@@ -99,9 +112,10 @@ class CouplingStore(dir: File) {
 
     private fun write(f: File, rides: List<RideSummary>) {
         val tmp = File(f.path + ".tmp")
-        tmp.writeText(rides.joinToString("\n") { it.encode() })
+        // Synced before the rename: the Karoo is switched off right after a session, and an empty history reads as "none".
+        java.io.FileOutputStream(tmp).use { it.write(rides.joinToString("\n") { r -> r.encode() }.toByteArray()); it.fd.sync() }
         if (!tmp.renameTo(f)) throw java.io.IOException("rename ${tmp.name} failed")
     }
 
-    private companion object { const val HISTORY = 10 }
+    private companion object { const val HISTORY = 10; const val SAME_RIDE_MS = 6 * 3_600_000L }
 }
